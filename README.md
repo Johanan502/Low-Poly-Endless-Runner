@@ -41,6 +41,13 @@ On a phone, swipe.
   - **L corner**: only one way is open. Swipe the other way and you just change lanes (or hit the side), then the wall.
   - **Crossroads**: turn left, turn right, or keep running straight on.
 
+  Some junctions have something going on:
+  - **Trotro coming across** (crossroads): it's too long to dodge, so take a turn.
+  - **Okada crossing** (crossroads): change lanes.
+  - **Traffic warden** (crossroads): his round sign shows the way to go. Follow it for +100; go another way and he blows the whistle (the boys are on you).
+  - **Kayayo** (before a T or L corner): a head porter with a big basin crosses your lane. Step around her.
+  - **Funeral procession** (crossroads): mourners in red and black and dancing pallbearers with the coffin cross the road. Find a gap or take a turn.
+
   A swipe well before the corner is still a lane change. With boost or flight on, you take the corner on your own (straight on at a crossroads).
 - **Hawkers.** A hawker waits at the roadside with a pan of goods on her head, then steps into your lane calling out her wares. Swipe round her: running or jumping into her is a stumble, and swiping into her from the side is too.
 - **Traffic.** Parked trotros block lanes, and a trotro is too tall to jump: get onto the roofs by a ramp, then hop from roof to roof. Oncoming trotros and okadas drive at you: change lanes to dodge them. The jump (about 1.3 m) clears barriers, bins and tyres, not vehicles.

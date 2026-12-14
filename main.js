@@ -1380,6 +1380,7 @@ function createGame(idx) {
   }
   function makeChasers(res) {
     makeHawkers(res);
+    makeSpecials(res);
     [[0x2f7d4a, -0.35], [0xd63a2f, 0.35]].forEach(([shirt, side], i) => {
       const c = makeFigure(res, { M_hair: 0x111111, M_shirt: shirt, M_pants: 0x333333, M_shoes: 0xdddddd }, ['Taunt', 'Idle', 'idle']);
       if (c.act.run) c.act.run.time = i * 0.21;
@@ -1387,6 +1388,181 @@ function createGame(idx) {
     });
   }
 
+
+  /* ---------- Junction specials: cross traffic, a traffic warden, a kayayo, a funeral procession ---------- */
+  const SP = { people: false, warden: null, kayayo: null, mourners: [], bearers: [], coffin: null, trotro: buildTrotro(), okada: buildOkada() };
+  [SP.trotro, SP.okada].forEach((v) => { v.visible = false; scene.add(v); });
+  function onHead(f, obj, lift) {                      // sit obj on the figure's head bone
+    let head = null;
+    f.g.traverse((o) => { if (!head && o.isBone && /head/i.test(o.name)) head = o; });
+    f.g.add(obj);
+    if (!head) { obj.position.set(0, STAND_HEIGHT + lift, 0); return; }
+    f.g.updateMatrixWorld(true);
+    head.getWorldPosition(obj.position).y += lift;
+    head.attach(obj);
+  }
+  function specialFigure(res, look) {
+    const f = makeFigure(res, look, ['Idle', 'idle']);
+    const clips = res.gltf.animations || [];
+    const walk = clips.find((c) => c.name === 'Walk') || findClip(clips, ['walk']);
+    if (walk) f.act.walk = f.m.clipAction(walk);
+    const hit = clips.find((c) => c.name === 'Stumble');
+    if (hit) { f.act.hit = f.m.clipAction(hit); f.act.hit.setLoop(THREE.LoopOnce, 1); f.act.hit.clampWhenFinished = true; }
+    return f;
+  }
+  function makeSpecials(res) {
+    // the warden: white shirt, black trousers, a cap, and a round sign on a stick showing the way to go
+    SP.warden = specialFigure(res, { M_hair: 0x111111, M_shirt: 0xf4f4f4, M_pants: 0x1b1b1b, M_shoes: 0x111111 });
+    const cap = new THREE.Group();
+    cap.add(new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.12, 12), vMat(0x1b1b1b)));
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.04, 12), vMat(0xf4f4f4)); band.position.y = -0.02; cap.add(band);
+    const peak = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, 0.14), vMat(0x111111)); peak.position.set(0, -0.05, 0.16); cap.add(peak);
+    onHead(SP.warden, cap, 0.12);
+    SP.paddle = new THREE.Mesh(new THREE.CircleGeometry(0.65, 24), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    SP.paddle.position.set(-0.7, 2.6, 0.1);
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 6), vMat(0x9aa0a6)); stick.position.set(-0.7, 1.6, 0.1);
+    SP.warden.g.add(SP.paddle, stick);
+    SP.podium = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.4, 14), vMat(0xf2c230));
+    SP.podium.visible = false; scene.add(SP.podium);
+    // the kayayo: a head porter with a big basin of goods
+    SP.kayayo = specialFigure(res, { M_hair: 0x111111, M_shirt: 0x2a9d8f, M_pants: 0xe9c46a, M_shoes: 0x6b4226 });
+    const basin = new THREE.Group();
+    basin.add(new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.38, 0.28, 16), vMat(0xb8bcc2, { metalness: 0.5, roughness: 0.4 })));
+    for (let k = 0; k < 9; k++) {
+      const [col] = GOODS[k % GOODS.length], a = (k / 9) * Math.PI * 2, r = k === 8 ? 0 : 0.3;
+      const item = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.18), vMat(col));
+      item.position.set(Math.cos(a) * r, 0.2 + (k === 8 ? 0.1 : 0), Math.sin(a) * r); item.rotation.y = a;
+      basin.add(item);
+    }
+    onHead(SP.kayayo, basin, 0.3);
+    SP.kayayoCall = bubbleTexture('Agoo! Make way!'); SP.kayayoAngry = bubbleTexture('Ei! My load!', true);
+    SP.kayayo.bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: SP.kayayoCall, depthTest: false }));
+    SP.kayayo.bubble.scale.set(3.2, 0.8, 1); SP.kayayo.bubble.position.set(0, STAND_HEIGHT + 1.4, 0); SP.kayayo.bubble.renderOrder = 10;
+    SP.kayayo.g.add(SP.kayayo.bubble);
+    // the funeral: mourners in red and black, and pallbearers who dance with the coffin
+    for (let i = 0; i < 6; i++) SP.mourners.push(specialFigure(res, { M_hair: 0x111111, M_shirt: i % 2 ? 0xb3261e : 0x1a1a1a, M_pants: i % 3 ? 0x1a1a1a : 0xb3261e, M_shoes: 0x111111 }));
+    for (let i = 0; i < 4; i++) SP.bearers.push(specialFigure(res, { M_hair: 0x111111, M_shirt: 0x1a1a1a, M_pants: 0x1a1a1a, M_shoes: 0xf4f4f4 }));
+    SP.coffin = new THREE.Group();
+    SP.coffin.add(new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.5, 0.62), vMat(0x4a2c1a, { roughness: 0.5 })));
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.06, 0.66), vMat(0xd4a52c, { metalness: 0.7, roughness: 0.3 })); trim.position.y = 0.12; SP.coffin.add(trim);
+    SP.coffin.visible = false; scene.add(SP.coffin);
+    SP.people = true;
+  }
+  function paddleTexture(dir) {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.beginPath(); x.arc(64, 64, 62, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#1f8a3a'; x.beginPath(); x.arc(64, 64, 52, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#ffffff'; x.font = 'bold 80px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(dir > 0 ? '←' : dir < 0 ? '→' : '↑', 64, 68);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+  const SPECIALS_X = ['trotro', 'okada', 'warden', 'funeral'];
+  let nextSpecial;
+  function startSpecial(type) {
+    let kind = nextSpecial !== undefined ? nextSpecial : type === 'X' ? (Math.random() < 0.8 ? pickRandom(SPECIALS_X) : null) : Math.random() < 0.45 ? 'kayayo' : null;
+    nextSpecial = undefined;
+    if (kind && kind !== 'trotro' && kind !== 'okada' && !SP.people) kind = null;
+    if (!kind) return null;
+    const side = Math.random() < 0.5 ? -1 : 1, sp = { kind, side, t: 0, started: false, done: false, x: 0 };
+    if (kind === 'warden') {
+      sp.dir = pickRandom([1, -1, 0]);
+      SP.paddle.material.map = paddleTexture(sp.dir); SP.paddle.material.needsUpdate = true;
+      SP.warden.g.visible = SP.podium.visible = true;
+      SP.warden.g.rotation.y = 0;
+      chaserPlay(SP.warden, 'idle');
+    } else if (kind === 'kayayo') {
+      sp.x = side * 5.6;
+      SP.kayayo.g.visible = true; SP.kayayo.bubble.visible = false; SP.kayayo.bubble.material.map = SP.kayayoCall;
+      SP.kayayo.g.rotation.y = side * Math.PI / 2;
+      chaserPlay(SP.kayayo, 'idle');
+    } else if (kind === 'funeral') {
+      const T0 = -junction.J.position.z / Math.max(runSpeed, 1);
+      sp.lead = -side * (4 + Math.random() * 1.5) + side * 1.5 * T0;     // timed so the line is across the road as you get there
+      [...SP.mourners, ...SP.bearers].forEach((f) => { f.g.visible = true; f.g.rotation.y = side * Math.PI / 2; chaserPlay(f, 'walk'); });
+      SP.coffin.visible = true;
+    }
+    return sp;
+  }
+  function endSpecial() {
+    const sp = junction && junction.special;
+    if (!sp) return;
+    [SP.trotro, SP.okada, SP.coffin, SP.podium].forEach((o) => o && (o.visible = false));
+    if (SP.people) [SP.warden, SP.kayayo, ...SP.mourners, ...SP.bearers].forEach((f) => (f.g.visible = false));
+    junction.special = null;
+  }
+  // the warden's verdict on the way you took: sgn +1 left, -1 right, 0 straight on
+  function judgeWarden(sgn) {
+    const sp = junction && junction.special;
+    if (!sp || sp.kind !== 'warden' || sp.done) return;
+    sp.done = true;
+    if (sgn === sp.dir) { score += 100; toast('The warden waves you through! +100'); }
+    else { heatTimer = 7; toast('*Whistle!* Wrong way: the boys are on you'); }
+  }
+  function updateSpecial(delta) {
+    const sp = junction.special;
+    if (!sp) return;
+    sp.t += delta;
+    const zc = junction.J.position.z, px = playerRoot.position.x, py = playerRoot.position.y;
+    const near = (x, z, hx, hz) => playing && flightTimer <= 0 && Math.abs(x - px) < hx && Math.abs(z) < hz;
+    if (sp.kind === 'trotro' || sp.kind === 'okada') {
+      const v = SP[sp.kind], speed = sp.kind === 'trotro' ? 10 : 12;
+      if (!sp.started) {                                   // set off so it reaches your lane as you reach the crossing
+        const T = -zc / Math.max(runSpeed, 1);
+        if (T <= Math.abs(sp.side * 22 - px) / speed) {
+          sp.started = true; sp.x = sp.side * 22;
+          v.visible = true; v.rotation.y = -sp.side * Math.PI / 2;
+          toast(sp.kind === 'trotro' ? 'Trotro coming across! Take a turn!' : 'Okada crossing! Change lanes!');   // a trotro is too long to dodge by a lane
+        }
+      } else {
+        sp.x -= sp.side * speed * delta;
+        v.position.set(sp.x, 0, zc);
+        if (!sp.done && near(sp.x, zc, sp.kind === 'trotro' ? 2.8 : 1.3, sp.kind === 'trotro' ? 1.3 : 0.6)) {
+          sp.done = true;
+          if (sp.kind === 'trotro') { caught = false; endGame(); } else stumble();
+        }
+      }
+    } else if (sp.kind === 'warden') {
+      const w = SP.warden;
+      SP.podium.position.set(5.4, 0.2, zc + 6);
+      w.g.position.set(5.4, 0.4, zc + 6);
+      w.g.rotation.y = Math.sin(sp.t * 2) * 0.15;                       // turns to wave the cars on
+      SP.paddle.rotation.z = Math.sin(sp.t * 5) * 0.12;
+      w.m.update(delta);
+      if (!sp.toasted && zc > -45) { sp.toasted = true; toast('Traffic warden: follow his sign for a bonus'); }
+    } else if (sp.kind === 'kayayo') {
+      const k = SP.kayayo, z = zc + 30;
+      if (!sp.walking && z > -40) {                       // she steps out so she's in your lane as you get to her
+        sp.walking = true; k.bubble.visible = true; chaserPlay(k, 'walk');
+        sp.x = THREE.MathUtils.clamp(LANES[currentLane] + sp.side * 1.4 * (-z / Math.max(runSpeed, 1)), -6, 6);
+      }
+      if (sp.walking && !sp.hit) sp.x -= sp.side * 1.4 * delta;
+      if (Math.abs(sp.x) > 6.5 && sp.walking) { k.g.visible = false; }
+      k.g.position.set(sp.x, 0, z);
+      if (!sp.hit && k.g.visible && near(sp.x, z, 0.75, 0.55) && py < 2.0) {
+        sp.hit = true; chaserPlay(k, 'hit');
+        k.bubble.material.map = SP.kayayoAngry;
+        stumble();
+      }
+      k.m.update(delta);
+    } else if (sp.kind === 'funeral') {
+      sp.lead -= sp.side * 1.5 * delta;
+      if (!sp.toasted && zc > -45) { sp.toasted = true; toast('Funeral procession crossing: find a gap!'); }
+      const along = (o) => sp.lead + sp.side * o;
+      [0, 1.5, 3, 12, 13.5, 15].forEach((o, i) => {
+        const f = SP.mourners[i], x = along(o);
+        f.g.position.set(x, 0, zc);
+        if (!sp.hit && near(x, zc, 0.6, 0.6)) { sp.hit = true; stumble(); }
+        f.m.update(delta);
+      });
+      const cx = along(7.5), bob = Math.abs(Math.sin(sp.t * 4)) * 0.12;   // the bearers dance the coffin along
+      SP.bearers.forEach((f, i) => { f.g.position.set(cx + (i < 2 ? -0.7 : 0.7), bob, zc + (i % 2 ? 0.45 : -0.45)); f.m.update(delta); });
+      SP.coffin.position.set(cx, 1.85 + bob, zc);
+      SP.coffin.rotation.x = Math.sin(sp.t * 2) * 0.15;
+      if (!sp.hit && near(cx, zc, 1.4, 0.9)) { sp.hit = true; stumble(); }
+    }
+  }
 
   function chaserPlay(c, k) {
     const a = c.act[k] || c.act.run;
@@ -1754,9 +1930,11 @@ function createGame(idx) {
       return arm;
     });
     junction = { J, hidden, arms, clones: new Map(), type, open, sign };
+    junction.special = startSpecial(type);
   }
   function clearJunction() {
     if (!junction) return;
+    endSpecial();
     junction.hidden.forEach((o) => (o.visible = true));
     junction.J.remove(junction.sign);
     junction.arms.forEach((a) => scene.remove(a));
@@ -1767,6 +1945,8 @@ function createGame(idx) {
     junction.arms.forEach((a) => { a.position.set(shiftX, 0, junction.J.position.z); a.updateMatrixWorld(true); });
   }
   function startTurn(sgn) {
+    judgeWarden(sgn);
+    endSpecial();
     turn = { sgn, t: 0, shift: 0, arm: junction.arms.find((a) => a.userData.sgn === sgn) };
     // lateral place in the new street: how far the junction's centre was from you, held to the lanes
     turn.xTarget = THREE.MathUtils.clamp(sgn * junction.J.position.z, LANES[0], LANES[2]);
@@ -1781,10 +1961,11 @@ function createGame(idx) {
     return true;
   }
   // per frame while a junction is on the road (not turning)
-  function updateJunction() {
+  function updateJunction(delta) {
     const zj = junction.J.position.z;
     placeArms();
     const X = junction.type === 'X';
+    updateSpecial(delta);
     roadPool.forEach((c) => (c.visible = X || c === junction.J || c.position.z > zj));
     // nothing beyond the corner: it would be inside the houses (at a crossroads, just keep the crossing clear)
     const inside = (z) => z < zj + 5 && (!X || z > zj - 12);
@@ -1793,6 +1974,7 @@ function createGame(idx) {
     for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
     for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
     if (X && zj > WALL_AT) {                                         // straight over the crossroads
+      judgeWarden(0);
       clearJunction();
       distToJunction = 220 + Math.random() * 200;
     } else if (zj > 0.5 && !X && (flightTimer > 0 || boostTimer > 0)) startTurn(junction.type === 'L' ? junction.open : Math.random() < 0.5 ? 1 : -1);   // powered up: it turns for you
@@ -3277,7 +3459,7 @@ function createGame(idx) {
         if (junction && chunk.position.z < junction.J.position.z) armSlot(chunk);
       }
     }
-    if (junction) { updateJunction(); if (!playing) return; }
+    if (junction) { updateJunction(delta); if (!playing) return; }
 
     // --- player hit box ---
     const currentHeight = STAND_HEIGHT * (mode === 'slide' ? SLIDE_HEIGHT / STAND_HEIGHT : 1);
@@ -3410,7 +3592,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type) => { distToJunction = d; nextJType = type || null; }, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
