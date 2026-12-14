@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
 
 /* =====================================================================
    TUNING – the values you are most likely to tweak
@@ -1046,6 +1047,7 @@ function createGame(idx) {
   function stumble() {
     if (boostTimer > 0 || flightTimer > 0 || graceTimer > 0 || stumbleTimer > 0) return;
     if (heatTimer > 0) { caught = true; endGame(); return; }
+    sfx.stumble();
     heatTimer = 7;
     stumbleTimer = 0.8;
     runSpeed *= 0.7;
@@ -1061,6 +1063,7 @@ function createGame(idx) {
       isSliding = false;
       slideTimer = 0;
       velocityY = JUMP_FORCE;
+      sfx.jump();
     }
   }
   function slide() {
@@ -1345,7 +1348,8 @@ function createGame(idx) {
     h.side = Math.random() < 0.5 ? -1 : 1;
     h.x = h.side * 4.3; h.state = 'wait'; h.hitDone = false;
     h.g.position.set(h.x, 0, zPos); h.g.rotation.y = Math.PI; h.g.visible = true;
-    h.bubble.material.map = bubbleTexture(pickRandom(HAWKER_CALLS)); h.bubble.visible = false;
+    h.call = pickRandom(HAWKER_CALLS);
+    h.bubble.material.map = bubbleTexture(h.call); h.bubble.visible = false;
     chaserPlay(h, 'idle');
   }
   function updateHawkers(delta, step) {
@@ -1358,6 +1362,7 @@ function createGame(idx) {
         h.g.rotation.y = h.side < 0 ? -Math.PI / 2 : Math.PI / 2;
         h.bubble.visible = true;
         chaserPlay(h, 'walk');
+        if (h.call) say(h.call);
       }
       if (h.state === 'walk') {
         const tx = LANES[h.lane], dx = tx - h.x, stepX = Math.sign(dx) * Math.min(Math.abs(dx), 5.5 * delta);
@@ -1498,7 +1503,7 @@ function createGame(idx) {
     if (!sp || sp.kind !== 'warden' || sp.done) return;
     sp.done = true;
     if (sgn === sp.dir) { score += 100; toast('The warden waves you through! +100'); }
-    else { heatTimer = 7; toast('*Whistle!* Wrong way: the boys are on you'); }
+    else { heatTimer = 7; sfx.whistle(); toast('*Whistle!* Wrong way: the boys are on you'); }
   }
   function updateSpecial(delta) {
     const sp = junction.special;
@@ -1513,7 +1518,8 @@ function createGame(idx) {
         if (T <= Math.abs(sp.side * 22 - px) / speed) {
           sp.started = true; sp.x = sp.side * 22;
           v.visible = true; v.rotation.y = -sp.side * Math.PI / 2;
-          toast(sp.kind === 'trotro' ? 'Trotro coming across! Take a turn!' : 'Okada crossing! Change lanes!');   // a trotro is too long to dodge by a lane
+          toast(sp.kind === 'trotro' ? 'Trotro coming across! Take a turn!' : 'Okada crossing! Change lanes!');
+          sfx.honk();   // a trotro is too long to dodge by a lane
         }
       } else {
         sp.x -= sp.side * speed * delta;
@@ -2243,6 +2249,7 @@ function createGame(idx) {
   function spawnVehicle(kind, lane, zPos, speed, rampOk = true) {
     const v = vehicles.find((o) => !o.visible && o.userData.vehicle === kind);
     if (!v) return false;
+    if (kind === 'trotro' && speed > 0 && Math.random() < 0.35) say(pickRandom(['Circle! Circle!', 'Kaneshie! Kaneshie!', 'Madina! Madina!', 'Accra! Accra!']));   // the mate hanging out of the door
     v.position.set(LANES[lane], 0, zPos);
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
@@ -2626,6 +2633,8 @@ function createGame(idx) {
   }
 
   function endGame() {
+    sfx.crash();
+    windLevel(0);
     playing = false;
     over = true;
     speedLines.forEach((l) => (l.visible = false));
@@ -2963,6 +2972,7 @@ function createGame(idx) {
           chasers.forEach((c) => (c.z = CHASE_FAR + 3));
           score += 50;
           toast('Splash! +50');
+          sfx.splash();
         }
       }
     }
@@ -3062,6 +3072,7 @@ function createGame(idx) {
   puff.visible = false;
   scene.add(puff);
   function poof(at) {
+    sfx.poof();
     puff.position.copy(at);
     puff.scale.setScalar(0.4);
     puff.material.opacity = 0.7;
@@ -3177,6 +3188,7 @@ function createGame(idx) {
     if (boss.state === 'off' && zs > FOREST_BOSS_AT) {
       boss.state = 'descend'; boss.t = 0; boss.hp = BOSS_HP; boss.g.visible = true; boss.atk = null;
       toast('Sasabonsam! Shoot it, and keep out from under its feet!');
+      sfx.growl();
     }
     if (boss.state !== 'off') updateBoss(delta);
   }
@@ -3232,6 +3244,7 @@ function createGame(idx) {
       if (boss.state === 'fight') st.v.copy(boss.g.position).sub(st.m.position).normalize().multiplyScalar(40);   // the catapult goes for the big one
       else st.v.set(0, 0.6, -40);
       st.m.visible = true;
+      sfx.snap();
     });
   }
   function updateStones(delta) {
@@ -3298,6 +3311,7 @@ function createGame(idx) {
     if (graceTimer > 0) graceTimer = Math.max(0, graceTimer - delta);
     if (wasInvulnerable && boostTimer <= 0 && flightTimer <= 0) graceTimer = 1.4;
     updatePowerUpUI();
+    if (playing) { beat(runSpeed); windLevel(gliderK); }
 
     if (wasFlying && flightTimer <= 0) {
       coins.forEach((c) => {
@@ -3515,6 +3529,7 @@ function createGame(idx) {
       if (playerBox.intersectsBox(itemBox)) {
         pickup.visible = false;
         const type = pickup.userData.type;
+        sfx.power();
         if (type === 'magnet') magnetTimer = POWERUP_DURATION;
         else if (type === 'boost') boostTimer = POWERUP_DURATION;
         else if (type === 'flight') {
@@ -3548,6 +3563,7 @@ function createGame(idx) {
         coin.userData.isAirCoin = false;
         coinCount += 1;
         score += 10;
+        sfx.coin();
         updateCoinUI();
       } else if (coin.position.z > 10) {
         coin.visible = false;
@@ -3660,6 +3676,14 @@ pauseBtn.setAttribute('aria-label', 'Pause');
 pauseBtn.style.cssText =
   'position:fixed;top:12px;right:14px;z-index:20;display:none;width:46px;height:46px;font-size:22px;color:#fff;background:rgba(20,28,38,.75);border:2px solid rgba(255,255,255,.5);border-radius:12px;cursor:pointer;';
 document.body.appendChild(pauseBtn);
+// sound on/off (also the N key); remembered between visits
+const muteBtn = document.createElement('button');
+const showMute = () => { muteBtn.textContent = isMuted() ? '🔇' : '🔊'; muteBtn.setAttribute('aria-label', isMuted() ? 'Sound off' : 'Sound on'); };
+muteBtn.style.cssText = pauseBtn.style.cssText.replace('right:14px', 'right:68px').replace('display:none', 'display:block');
+showMute();
+muteBtn.addEventListener('click', (e) => { e.stopPropagation(); unlock(); toggleMute(); showMute(); });
+muteBtn.addEventListener('touchend', (e) => e.stopPropagation());
+document.body.appendChild(muteBtn);
 
 // line between the two halves in 2-player mode
 const divider = document.createElement('div');
@@ -3713,6 +3737,7 @@ function layout() {
 }
 
 function startGame(players = mode) {
+  unlock();
   mode = players;
   if (mode === 2 && !games[1]) {
     games[1] = createGame(1);
@@ -3747,6 +3772,7 @@ function goToMenu() {
 function pauseGame() {
   if (appState !== 'playing') return;
   appState = 'paused';
+  windLevel(0);
   pauseOverlay.style.display = 'flex';
   pauseBtn.style.display = 'none';
 }
@@ -3842,6 +3868,7 @@ pauseBtn.addEventListener('touchend', (e) => e.stopPropagation());
 /* ---------- Keyboard ---------- */
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
     if (k === ' ' || k === 'Enter' || k === '1') startGame(1);
