@@ -38,7 +38,7 @@ const HOUSE_SLOT_LENGTH = 7.0;
 const HOUSE_OVERLAP = 0.08; // tiny overlap so no hairline gap can show between neighbours
 
 // Obstacle sizing
-const JUMP_OBSTACLE_HEIGHT = 1.4; // obstacle.glb. Jump peak is ~2.75, so this is cleared easily
+const JUMP_OBSTACLE_HEIGHT = 1.4; // obstacle.glb. Jump peak is ~2.0 m, so this is cleared
 const SLIDE_CLEARANCE = 1.0; // height of the free space under slide obstacles (sliding body is ~0.8 tall)
 const SLIDE_OBSTACLE_HEIGHT = 2.4; // total height of slide obstacles
 
@@ -55,8 +55,8 @@ const SLIDE_HEIGHT = 0.8;
 const FLIGHT_HEIGHT = 4.6;
 
 // Jump: ~0.83 s in the air, peak ~2.75 units
-const GRAVITY = -32;
-const JUMP_FORCE = 13.3;
+const GRAVITY = -24;
+const JUMP_FORCE = 9.8; // peak = JUMP_FORCE² / (2·|GRAVITY|) ≈ 2.0 m; 0.82 s in the air, as before
 
 const BASE_FOV = 60;
 const BASE_CAM_Y = 4.3;
@@ -885,9 +885,6 @@ function createHud(idx) {
     hud.heatEl.textContent = "They're on you!";
     hud.heatEl.style.cssText = 'display:none;margin-top:6px;font-size:0.82em;font-weight:800;color:#ff3b30;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
     (speedTierEl || coinEl || scoreEl).insertAdjacentElement('afterend', hud.heatEl);
-    hud.thiefEl = document.createElement('div');
-    hud.thiefEl.style.cssText = 'margin-top:6px;font-size:0.82em;font-weight:800;color:#ffd166;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
-    hud.heatEl.insertAdjacentElement('beforebegin', hud.thiefEl);
   }
   hud.speedTierEl = speedTierEl;
   hud.powerUpHudEl = powerUpHudEl;
@@ -1004,6 +1001,8 @@ function createGame(idx) {
   }
   function shift(lane) {
     if (!playing || lane < 0 || lane > 2) return;
+    const beside = hawkers.find((h) => (h.state === 'stand' || h.state === 'walk') && Math.abs(h.g.position.z) < 0.9 && Math.abs(h.x - LANES[lane]) < 0.75);
+    if (beside && playerRoot.position.y < 2.0) { hitHawker(beside); return; }
     if (laneBlocked(lane)) stumble();
     else currentLane = lane;
   }
@@ -1017,9 +1016,11 @@ function createGame(idx) {
     runSpeed *= 0.7;
     if (actions.stumble) actions.stumble.timeScale = 1.6;
   }
+  let jumpFromY = 0;
   function jump() {
     if (playing) lastMoveAt = runTime;
     if (playing && !isJumping && flightTimer <= 0) {
+      jumpFromY = playerRoot.position.y;
       isJumping = true;
       isSliding = false;
       slideTimer = 0;
@@ -1245,103 +1246,111 @@ function createGame(idx) {
     if (act.run) act.run.play();
     return { g, m, act, cur: act.run };
   }
+  const HAWKER_CALLS = ['Pure water! Pure water!', 'Hot bofrot!', 'Kelewele! Kelewele!', 'Sweet oranges!', 'Agoo! Buy bread!', 'Groundnuts!'];
+  const HAWKER_ANGRY = ['Ei! My pan!', 'Foolish boy!', 'You will pay for it!', 'Look where you go!'];
+  const GOODS = [[0xf28c28, 'ball'], [0xf5f5f5, 'sachet'], [0xc8893b, 'loaf'], [0xd9b25f, 'ball']];
+  function bubbleTexture(text, angry) {
+    const c = document.createElement('canvas');
+    c.width = 512; c.height = 128;
+    const x = c.getContext('2d');
+    x.fillStyle = angry ? '#ffe1dc' : '#fffaf0'; x.strokeStyle = angry ? '#c0392b' : '#333';
+    x.lineWidth = 8;
+    x.beginPath(); x.roundRect(8, 8, 496, 96, 40); x.fill(); x.stroke();
+    x.beginPath(); x.moveTo(236, 102); x.lineTo(256, 126); x.lineTo(276, 102); x.fill();
+    x.fillStyle = angry ? '#c0392b' : '#222'; x.font = 'bold 46px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(text, 256, 58, 470);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+  const hawkers = [];
+  function makeHawkers(res) {
+    const clips = res.gltf.animations || [];
+    for (let i = 0; i < 3; i++) {
+      const wrap = pickRandom([0xe63946, 0x2a9d8f, 0xf4a261, 0x7b2cbf, 0x1d70b8]);
+      const h = makeFigure(res, { M_hair: 0x111111, M_shirt: wrap, M_pants: pickRandom([0xf1c232, 0x1d3557, 0xe76f51]), M_shoes: 0x6b4226 }, ['Idle', 'idle']);
+      const walk = clips.find((c) => c.name === 'Walk') || findClip(clips, ['walk']);
+      if (walk) h.act.walk = h.m.clipAction(walk);
+      const hit = clips.find((c) => c.name === 'Stumble');
+      if (hit) { h.act.hit = h.m.clipAction(hit); h.act.hit.setLoop(THREE.LoopOnce, 1); h.act.hit.clampWhenFinished = true; }
+      // a pan of goods on her head
+      let head = null;
+      h.g.traverse((o) => { if (!head && o.isBone && /head/i.test(o.name)) head = o; });
+      const pan = new THREE.Group();
+      pan.add(new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.24, 0.12, 16), vMat(0xb8bcc2, { metalness: 0.5, roughness: 0.4 })));
+      const [col, kind] = GOODS[i % GOODS.length];
+      for (let k = 0; k < 7; k++) {
+        const a = (k / 7) * Math.PI * 2, r = k === 6 ? 0 : 0.17;
+        const item = kind === 'ball' ? new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), vMat(col))
+          : kind === 'sachet' ? new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.1), vMat(col, { roughness: 0.3 }))
+          : new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.14, 3, 6), vMat(col));
+        item.position.set(Math.cos(a) * r, 0.1 + (k === 6 ? 0.06 : 0), Math.sin(a) * r);
+        item.rotation.y = a;
+        pan.add(item);
+      }
+      h.g.add(pan);
+      if (head) {
+        h.g.updateMatrixWorld(true);
+        const hp = new THREE.Vector3(); head.getWorldPosition(hp);
+        pan.position.copy(hp).add(new THREE.Vector3(0, 0.34, 0));   // sits on top of the head
+        head.attach(pan);
+      } else pan.position.set(0, STAND_HEIGHT + 0.1, 0);
+      const bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture(pickRandom(HAWKER_CALLS)), depthTest: false }));
+      bubble.scale.set(3.2, 0.8, 1); bubble.position.set(0, STAND_HEIGHT + 1.15, 0); bubble.renderOrder = 10;
+      h.g.add(bubble);
+      Object.assign(h, { bubble, state: 'off', lane: 1, x: 0, side: 1 });
+      hawkers.push(h);
+    }
+  }
+  // a hawker waits on the verge in a gap between obstacle rows, then steps into your lane as you come
+  function spawnHawker(zPos) {
+    const h = hawkers.find((k) => k.state === 'off');
+    if (!h) return;
+    h.side = Math.random() < 0.5 ? -1 : 1;
+    h.x = h.side * 4.3; h.state = 'wait'; h.hitDone = false;
+    h.g.position.set(h.x, 0, zPos); h.g.rotation.y = Math.PI; h.g.visible = true;
+    h.bubble.material.map = bubbleTexture(pickRandom(HAWKER_CALLS)); h.bubble.visible = false;
+    chaserPlay(h, 'idle');
+  }
+  function updateHawkers(delta, step) {
+    for (const h of hawkers) {
+      if (h.state === 'off') continue;
+      const z = (h.g.position.z += step);
+      if (z > 12) { h.state = 'off'; h.g.visible = false; continue; }
+      if (h.state === 'wait' && z > -26) {                // step out into the lane you're in now
+        h.lane = currentLane; h.state = 'walk';
+        h.g.rotation.y = h.side < 0 ? -Math.PI / 2 : Math.PI / 2;
+        h.bubble.visible = true;
+        chaserPlay(h, 'walk');
+      }
+      if (h.state === 'walk') {
+        const tx = LANES[h.lane], dx = tx - h.x, stepX = Math.sign(dx) * Math.min(Math.abs(dx), 5.5 * delta);
+        h.x += stepX;
+        if (Math.abs(tx - h.x) < 0.02) { h.state = 'stand'; h.g.rotation.y = Math.PI; chaserPlay(h, 'idle'); }
+      }
+      h.g.position.x = h.x;
+      // running into her: a stumble, her goods go flying (you can jump over the pan)
+      if (playing && h.state !== 'hit' && h.state !== 'wait' && Math.abs(z) < 0.55 && Math.abs(playerRoot.position.x - h.x) < 0.75 && playerRoot.position.y < 2.0 && flightTimer <= 0) {
+        hitHawker(h);
+      }
+      h.m.update(delta);
+    }
+  }
+  function hitHawker(h) {
+    h.state = 'hit';
+    h.bubble.material.map = bubbleTexture(pickRandom(HAWKER_ANGRY), true); h.bubble.visible = true;
+    chaserPlay(h, 'hit');
+    stumble();
+  }
   function makeChasers(res) {
+    makeHawkers(res);
     [[0x2f7d4a, -0.35], [0xd63a2f, 0.35]].forEach(([shirt, side], i) => {
       const c = makeFigure(res, { M_hair: 0x111111, M_shirt: shirt, M_pants: 0x333333, M_shoes: 0xdddddd }, ['Taunt', 'Idle', 'idle']);
       if (c.act.run) c.act.run.time = i * 0.21;
       chasers.push(Object.assign(c, { side }));
     });
-    thief = makeFigure(res, { M_hair: 0x111111, M_shirt: 0xf1c232, M_pants: 0x2a3550, M_shoes: 0xeeeeee }, ['Celebrate', 'Idle', 'idle']);
-    thief.lane = 1; thief.x = 0; thief.y = 0; thief.vy = 0; thief.slideT = 0;
-    // a red cap worn backwards, on the head bone if there is one
-    let head = null;
-    thief.g.traverse((o) => { if (!head && o.isBone && /head/i.test(o.name)) head = o; });
-    if (head) {
-      const cap = new THREE.Group(), red = new THREE.MeshLambertMaterial({ color: 0xc81e1e });
-      cap.add(new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), red));
-      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.015, 0.12), red);
-      brim.position.set(0, 0.005, -0.13); cap.add(brim);
-      thief.g.updateMatrixWorld(true);
-      const hp = new THREE.Vector3(); head.getWorldPosition(hp);
-      cap.position.copy(hp).add(new THREE.Vector3(0, 0.13 * thief.g.scale.y, 0));
-      thief.g.add(cap); head.attach(cap);
-    }
   }
 
-  // the thief: runs ahead in the lanes and gets round, over or under everything himself.
-  // Run clean and you gain on him; stumble and he pulls away. Catch him for a bonus, then the next one bolts.
-  let thief = null, thiefGap = 16, thiefBack = 0, thiefMsgT = 0, catches = 0;
-  const THIEF_START = 16, THIEF_BONUS = 250;
-  function obstacleNear(lane, zFrom, zTo) {
-    return obstacles.filter((o) => {
-      if (!o.visible || Math.abs(o.position.x - LANES[lane]) > 0.9) return false;
-      const lb = o.userData.localBox;
-      return o.position.z + lb.max.z > zFrom && o.position.z + lb.min.z < zTo;
-    });
-  }
-  function updateThief(delta) {
-    if (!thief) return;
-    if (thiefBack > 0) {                                   // between thieves
-      thiefBack -= delta;
-      thief.g.visible = false;
-      if (thiefBack <= 0) {
-        thiefGap = THIEF_START;
-        thief.lane = [1, 0, 2].find((l) => obstacleNear(l, -THIEF_START - 10, -THIEF_START + 4).length === 0) ?? 1;
-        thief.x = LANES[thief.lane]; thief.y = 0; thief.vy = 0;
-        thiefMsg('Another thief! Get him!');
-      }
-      return;
-    }
-    // you gain about 0.6 m/s running clean; a stumble lets him get away a little
-    thiefGap = Math.max(0.6, thiefGap - (stumbleTimer > 0 ? -3 : 0.6) * delta);
-    const tz = -thiefGap;
-    // anything he can't get over, under or onto: change to a clear lane. Parked trotros he runs up and along.
-    const passable = (o) => o.userData.isJumpable || o.userData.isSlideUnder || (o.userData.vehicle === 'trotro' && !o.userData.speed);
-    const up = thief.y > ROOF_Y - 0.3;
-    const ahead = obstacleNear(thief.lane, tz - 30, tz + 0.5).filter((o) => o.userData.speed > 0 || o.position.z + o.userData.localBox.max.z > tz - 9);
-    if (ahead.some((o) => !passable(o)) && !up) {
-      const free = [thief.lane - 1, thief.lane + 1, thief.lane - 2, thief.lane + 2]
-        .find((l) => l >= 0 && l <= 2 && obstacleNear(l, tz - 10, tz + 2).every(passable));
-      if (free !== undefined) thief.lane = free;
-    }
-    const grounded = thief.vy === 0, jump = () => { thief.vy = JUMP_FORCE; chaserPlay(thief, 'jump'); };
-    for (const o of obstacleNear(thief.lane, tz - 40, tz)) {
-      const close = runSpeed + (o.userData.speed || 0), dist = tz - (o.position.z + o.userData.localBox.max.z);
-      if (o.userData.vehicle === 'trotro' && !o.userData.speed) {
-        // no ramp and he's on the road: jump up onto it
-        if (grounded && !up && !o.userData.ramp.visible && dist > 0 && dist < close * 0.45) jump();
-        // on its roof and coming to a gap too wide to run across: jump to the next one
-        const edge = o.position.z - 2.4, toEdge = tz - edge;
-        const next = obstacleNear(thief.lane, edge - WIDE_GAP - 0.5, edge).find((n) => n !== o && n.userData.vehicle === 'trotro' && !n.userData.speed);
-        if (grounded && up && Math.abs(tz - o.position.z) <= 2.4 && next && edge - (next.position.z + 2.4) > SHORT_GAP + 0.1 && toEdge < close * 0.12) jump();
-      } else if (o.userData.isJumpable && grounded && dist < close * 0.4) jump();
-      else if (o.userData.isSlideUnder && thief.slideT <= 0 && dist < close * 0.3) { thief.slideT = 0.65; chaserPlay(thief, 'slide'); }
-    }
-    // gravity down to whatever is under him: road, ramp or roof (same rule as yours)
-    const floor = floorUnder(thief.x, tz, thief.y);
-    if (thief.vy !== 0 || thief.y > floor + 0.02) {
-      thief.y += thief.vy * delta; thief.vy += GRAVITY * delta;
-      if (thief.y <= floor && thief.vy <= 0) { thief.y = floor; thief.vy = 0; }
-    } else thief.y = floor;
-    if (thief.slideT > 0) thief.slideT -= delta;
-    if (thief.vy === 0 && thief.slideT <= 0) chaserPlay(thief, 'run');
-    thief.x += (LANES[thief.lane] - thief.x) * Math.min(1, 10 * delta);
-    thief.g.position.set(thief.x, thief.y, tz);
-    thief.g.visible = true;
-    if (thief.act.run) thief.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
-    thief.m.update(delta);
-    // caught: right behind him in his lane
-    if (thiefGap < 1.4 && Math.abs(playerRoot.position.x - thief.x) < 1 && Math.abs(playerRoot.position.y - thief.y) < 1) {
-      catches++; score += THIEF_BONUS;
-      thiefMsg(`Got him! +${THIEF_BONUS}`);
-      thiefBack = 3;
-    }
-    if (hud.thiefEl && thiefMsgT <= 0) hud.thiefEl.textContent = `Thief ${Math.round(thiefGap)} m`;
-  }
-  function thiefMsg(t) {
-    thiefMsgT = 1.8;
-    if (hud.thiefEl) hud.thiefEl.textContent = t;
-  }
+
   function chaserPlay(c, k) {
     const a = c.act[k] || c.act.run;
     if (!a || c.cur === a) return;
@@ -1421,6 +1430,8 @@ function createGame(idx) {
         const jumpClip = exact('RunJump') || findClip(clips, ['jump', 'hop', 'leap']);
         const slideClip = exact('Slide') || findClip(clips, ['slide', 'roll', 'duck', 'crouch', 'dive']);
         const idleClip = exact('MenuIdle') || findClip(clips, ['idle', 'stand', 'breath']);
+        const flyClip = exact('Fly');                       // the flight power-up's own loop
+        if (flyClip) actions.fly = mixer.clipAction(flyClip);
         for (const [k, n] of [['stumble', 'Stumble'], ['crash', 'Crash']]) {
           const c = exact(n);
           if (c) { actions[k] = mixer.clipAction(c); actions[k].setLoop(THREE.LoopOnce, 1); actions[k].clampWhenFinished = true; }
@@ -1667,7 +1678,7 @@ function createGame(idx) {
     })
     .catch((err) => console.warn('Trap load caught:', err));
 
-  // traffic lives in the same list, so collisions, stumbles, the thief and swipe checks all treat it alike
+  // traffic lives in the same list, so collisions, stumbles and swipe checks all treat it alike
   const vehicles = [];
   for (let i = 0; i < 12; i++) vehicles.push(Object.assign(buildTrotro(), { name: 'trotro' }));
   for (let i = 0; i < 4; i++) vehicles.push(Object.assign(buildOkada(), { name: 'okada' }));
@@ -1801,6 +1812,7 @@ function createGame(idx) {
     for (let b = 0; b < blockCount; b++) spawnObstacle(order[b], zPos);
     const safeLane = order[blockCount];
     if (trafficLane >= 0) trySpawnOncoming();
+    else if (playing && Math.random() < 0.3 + currentTierIndex * 0.05) spawnHawker(zPos + 11 + runSpeed * 0.27);
 
     if (flightTimer <= 0) {
       for (let c = 0; c < 5; c++) {
@@ -2055,9 +2067,6 @@ function createGame(idx) {
     trail.length = 0;
     chasers.forEach((c) => { c.z = CHASE_FAR; c.g.visible = false; chaserPlay(c, 'run'); });
     trafficLane = -1;
-    thiefGap = THIEF_START; thiefBack = 0; thiefMsgT = 0; catches = 0;
-    if (thief) { thief.lane = 1; thief.x = 0; thief.y = 0; thief.vy = 0; thief.slideT = 0; thief.g.position.set(0, 0, -THIEF_START); thief.g.visible = true; chaserPlay(thief, 'run'); }
-    if (hud.thiefEl) hud.thiefEl.textContent = '';
     isJumping = false;
     isSliding = false;
     slideTimer = 0;
@@ -2094,6 +2103,7 @@ function createGame(idx) {
     });
 
     obstacles.forEach((o) => (o.visible = false));
+    hawkers.forEach((h) => { h.state = 'off'; h.g.visible = false; });
     coins.forEach((c) => {
       c.visible = false;
       c.userData.isAirCoin = false;
@@ -2125,7 +2135,7 @@ function createGame(idx) {
       spawnCrashEffect();
     }
 
-    result = { score: Math.floor(score), coins: coinCount, caught, catches };
+    result = { score: Math.floor(score), coins: coinCount, caught };
     if (api.onOver) api.onOver(api);
   }
 
@@ -2262,9 +2272,10 @@ function createGame(idx) {
     trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode });
     while (trail.length && trail[0].t < runTime - 3) trail.shift();
     if (clipDriven) {
-      playAction(mode === 'fly' ? 'jump' : mode);
+      playAction(mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
       if (actions.run) actions.run.timeScale = THREE.MathUtils.clamp(runSpeed / 12, 0.8, 3.0);
-      const targetLean = mode === 'fly' ? -0.3 : mode === 'slide' && useSquashForSlide ? 0.35 : 0;
+      // flying with the Fly clip: tip the whole body forward so the overhead fists lead, superhero style
+      const targetLean = mode === 'fly' ? (actions.fly ? -1.25 : -0.3) : mode === 'slide' && useSquashForSlide ? 0.35 : 0;
       leanX += (targetLean - leanX) * Math.min(1, 12 * delta);
       mixer.update(delta);
       if (runnerFace) runnerFace.update();
@@ -2272,8 +2283,7 @@ function createGame(idx) {
       updateProceduralPose(delta, mode === 'slide' && !useSquashForSlide ? 'slide' : mode);
     }
     updateChasers(delta, false);
-    if (thiefMsgT > 0) thiefMsgT -= delta;
-    updateThief(delta);
+    updateHawkers(delta, step);
     if (hud.heatEl) hud.heatEl.style.display = heatTimer > 0 ? 'block' : 'none';
     playerVisual.rotation.x = leanX;
 
@@ -2314,7 +2324,7 @@ function createGame(idx) {
 
         // on top of a trotro (or on its way up the ramp, which leads onto the roof) its body can't hit you
         const clearedByJump = obs.userData.vehicle === 'trotro'
-          ? playerRoot.position.y > ROOF_Y - 0.25 || (obs.userData.ramp.visible && playerRoot.position.y > 0.5)
+          ? (playerRoot.position.y > ROOF_Y - 0.25 && (!isJumping || jumpFromY > 1)) || (obs.userData.ramp.visible && playerRoot.position.y > 0.5)
           : obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
         if (!clearedByJump && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
           // right move at the wrong moment (jump or slide pressed, but too early or late): stumble through it.
@@ -2423,8 +2433,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x),
-      thief: thief && { gap: +thiefGap.toFixed(2), lane: thief.lane, y: +thief.y.toFixed(2), clip: thief.cur && thief.cur.getClip().name, back: thiefBack }, catches, score }),
+    debug: () => ({ obstacles, powerUps, hawkers, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
@@ -2598,7 +2607,7 @@ function showOverOverlay() {
     const r = games[0].getResult();
     title.textContent = r.caught ? 'THEY CAUGHT YOU!' : 'YOU CRASHED!';
     stats.innerHTML =
-      `Score: ${r.score}<br>🪙 ${r.coins}` + (r.catches ? ` &nbsp;·&nbsp; 🦹 ${r.catches} caught` : '') + '<br>' +
+      `Score: ${r.score}<br>🪙 ${r.coins}<br>` +
       (lastRunWasBest ? '<span style="color:#ffd166">🏆 New best!</span>' : `Best: ${bestScore}`);
   } else {
     const a = games[0].getResult();
