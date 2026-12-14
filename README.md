@@ -46,8 +46,8 @@ On a phone, swipe.
   - **Open gutter**: jump just before it to grab the zipline handle and ride across. Miss it and you're in the gutter.
   - **Rooftops**: a ramp takes you up onto a row of flat roofs. Jump every gap.
   - **The dark forest** (after 500 m): the boys stop at the edge and won't follow you in. Inside it's dark, you find a catapult, and mmoatia (forest imps from Akan folklore) run at you: shoot them or jump them. At the end the Sasabonsam hangs from the trees and stamps at your lane (watch for the red ring). Hit it 12 times and it flees. Get hurt twice in a row in the forest and you're done.
-- **Power-ups.** Magnet, boost and flight (flown superhero style, fists out front).
+- **Power-ups.** Magnet, boost and flight: you go up under a kente-striped paraglider, hands on the brakes.
 
 ## The runner
 
-The runner is Dankwa's character: `me/character.glb`, with the face images in `me/` and the face and clothing helpers `me/smile_face.js` and `me/wear.js`. If `me/character.glb` is missing, the game falls back to `models/person.glb`. Clips used: `Sprint`, `RunJump`, `Slide`, `Stumble`, `Crash`, `Fly`, `Throw`, `Shoot` and `MenuIdle`. The chasers and the hawkers are copies of the same rig with plain faces.
+The runner is Dankwa's character: `me/character.glb`, with the face images in `me/` and the face and clothing helpers `me/smile_face.js` and `me/wear.js`. If `me/character.glb` is missing, the game falls back to `models/person.glb`. Clips used: `Sprint`, `RunJump`, `Slide`, `Stumble`, `Crash`, `Fly` (the zipline), `Glide` (the paraglider), `Throw`, `Shoot` and `MenuIdle`. The chasers and the hawkers are copies of the same rig with plain faces.

@@ -1424,6 +1424,50 @@ function createGame(idx) {
     });
   }
 
+  // the paraglider for the flight power-up: a kente-striped wing on lines down to the hands
+  const gliderHands = [];
+  const glider = new THREE.Group(), GL_R = 3.2, GL_SPAN = 1.95, GL_ENDS = 3.0;
+  {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 16;
+    const x = c.getContext('2d'), bands = ['#f2c230', '#1f7a3a', '#c0392b', '#f2c230', '#111111', '#1f7a3a', '#f2c230', '#c0392b'];
+    bands.forEach((b, i) => { x.fillStyle = b; x.fillRect(i * 32, 0, 32, 16); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(i * 32 + 13, 0, 6, 16); });
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = 2;
+    const geo = new THREE.CylinderGeometry(GL_R, GL_R, 1.9, 20, 1, true, Math.PI - GL_SPAN / 2, GL_SPAN);
+    geo.rotateX(Math.PI / 2).translate(0, GL_ENDS - GL_R * Math.cos(GL_SPAN / 2), 0);
+    glider.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })));
+  }
+  const riserTops = [];                                // where the lines meet the wing, in the glider's frame
+  for (let i = 0; i <= 6; i++) {
+    const th = Math.PI - GL_SPAN / 2 + (GL_SPAN * i) / 6;
+    for (const z of [-0.6, 0.6]) riserTops.push(new THREE.Vector3(GL_R * Math.sin(th), GL_ENDS - GL_R * Math.cos(GL_SPAN / 2) - GL_R * Math.cos(th), z));
+  }
+  const riserLines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(riserTops.length * 6), 3)), new THREE.LineBasicMaterial({ color: 0x333333 }));
+  riserLines.frustumCulled = false;
+  glider.visible = riserLines.visible = false;
+  playerVisual.add(glider, riserLines);
+  let gliderK = 0;
+  const _h = new THREE.Vector3(), _hl = new THREE.Vector3(), _hr = new THREE.Vector3();
+  function updateGlider(delta, gliding) {
+    gliderK = THREE.MathUtils.clamp(gliderK + (gliding ? 2.5 : -3) * delta, 0, 1);
+    glider.visible = riserLines.visible = gliderK > 0.02;
+    if (!glider.visible) return;
+    const e = gliderK * gliderK * (3 - 2 * gliderK);
+    glider.scale.set(0.3 + 0.7 * e, e, 0.5 + 0.5 * e);          // opens up out of the bag, folds back into it
+    glider.rotation.z = Math.sin(runTime * 1.3) * 0.05;
+    glider.updateMatrixWorld(true);
+    // each side's lines run to that side's hand (or the shoulders if there are no hand bones)
+    _hl.set(-0.25, 1.6, 0); _hr.set(0.25, 1.6, 0);
+    for (const b of gliderHands) { playerVisual.worldToLocal(b.getWorldPosition(_h)); (_h.x < 0 ? _hl : _hr).copy(_h); }
+    const pos = riserLines.geometry.attributes.position;
+    riserTops.forEach((p, i) => {
+      _h.copy(p).applyMatrix4(glider.matrix);
+      pos.setXYZ(i * 2, _h.x, _h.y, _h.z);
+      const hand = p.x < 0 ? _hl : _hr;
+      pos.setXYZ(i * 2 + 1, hand.x, hand.y, hand.z);
+    });
+    pos.needsUpdate = true;
+  }
+
   // a throw or a catapult shot: the arm clip plays over the run and the projectile leaves at the release frame
   const THROW_RATE = 1.6, RELEASE_AT = 0.49;
   let throwT = 0, throwKind = null, releaseT = 0, release = null;
@@ -1510,6 +1554,9 @@ function createGame(idx) {
           const c = exact(n);
           if (c) { const a = (actions[n.toLowerCase()] = mixer.clipAction(c)); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; a.timeScale = THROW_RATE; }
         }
+        const glideClip = exact('Glide');                   // flight under a paraglider
+        if (glideClip) actions.glide = mixer.clipAction(glideClip);
+        res.gltf.scene.traverse((o) => { if (o.isBone && (o.name === 'hand_l' || o.name === 'hand_r')) gliderHands.push(o); });
         if (mine) {                                       // the catapult rides in the left hand, shown in the forest
           let hand = null;
           res.gltf.scene.traverse((o) => { if (!hand && o.isBone && o.name === 'hand_l') hand = o; });
@@ -3121,7 +3168,7 @@ function createGame(idx) {
       velocityY = 0;
       playerVisual.scale.y = 1;
       playerRoot.position.y += (FLIGHT_HEIGHT - playerRoot.position.y) * 8 * delta;
-      mode = 'fly';
+      mode = actions.glide ? 'glide' : 'fly';
     } else if (zipping) {
       isJumping = false;                                 // hanging from the handle: the Fly clip's fists overhead, body upright
       isSliding = false;
@@ -3163,6 +3210,7 @@ function createGame(idx) {
       playAction(mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
       if (actions.run) actions.run.timeScale = THREE.MathUtils.clamp(runSpeed / 12, 0.8, 3.0);
       // flying with the Fly clip: tip the whole body forward so the overhead fists lead, superhero style
+      updateGlider(delta, mode === 'glide');
       const targetLean = zipping ? 0 : mode === 'fly' ? (actions.fly ? -1.25 : -0.3) : mode === 'slide' && useSquashForSlide ? 0.35 : 0;
       leanX += (targetLean - leanX) * Math.min(1, 12 * delta);
       mixer.update(delta);
@@ -3331,7 +3379,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
