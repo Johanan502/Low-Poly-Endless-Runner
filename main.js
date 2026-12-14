@@ -258,10 +258,14 @@ function loadGlb(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserDa
 // Static scenery / obstacle templates are only ever cloned, never added to a scene
 // themselves, so both players can share one loaded copy.
 const modelCache = new Map();
+// The scenery is ~350 MB; fetched alongside the runner it starves him for bandwidth and you see a box for
+// a long while. So scenery waits until the runner has loaded (or 8 s, so a failed runner can't block it).
+let runnerLoaded;
+const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Promise((r) => setTimeout(r, 8000))]);
 function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
-    modelCache.set(key, loadGlb(path, height, boost, maxWidth, rotY, extraUserData));
+    modelCache.set(key, runnerGate.then(() => loadGlb(path, height, boost, maxWidth, rotY, extraUserData)));
   }
   return modelCache.get(key);
 }
@@ -1407,6 +1411,7 @@ function createGame(idx) {
     return res;
   }
   loadRunner()
+    .finally(() => runnerLoaded())
     .then((res) => {
       if (!res) return;
       makeChasers(res);
