@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 /* =====================================================================
@@ -225,6 +226,10 @@ function prepareModel(rawScene, targetHeight, boost = 1.0, maxWidth = Infinity, 
 }
 
 const loader = new GLTFLoader();
+// the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
+const draco = new DRACOLoader();
+draco.setDecoderPath('https://unpkg.com/three@0.170.0/examples/jsm/libs/draco/gltf/');
+loader.setDRACOLoader(draco);
 
 function loadGlb(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}) {
   return new Promise((resolve) => {
