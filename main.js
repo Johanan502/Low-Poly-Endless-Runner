@@ -1007,6 +1007,7 @@ function createGame(idx) {
       if (Math.abs(u) <= 2.4 + reach) floor = Math.max(floor, ROOF_Y);
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
+    if (piece && piece.kind === 'flood' && Math.abs(x) < 4.4) floor = Math.max(floor, slideY(pieceGroup.position.z - z));
     if (piece && piece.kind === 'roofs' && Math.abs(x) < 4.4) {
       const zs = pieceGroup.position.z, d = zs - z;             // how far into the set piece
       if (d >= 0 && d <= RAMP_B) floor = Math.max(floor, (ROOF_B * d) / RAMP_B);
@@ -2408,6 +2409,7 @@ function createGame(idx) {
     if (!c) return;
     c.userData.isAirCoin = false;
     c.userData.piece = true;
+    c.userData.baseX = x; c.userData.baseY = y;
     c.position.set(x, y, pieceGroup.position.z + localZ);
     c.visible = true;
   }
@@ -2419,25 +2421,57 @@ function createGame(idx) {
   }
   let toastT = 0;
 
+  // the waterslide: run up a hill, then surf a storm drain down the other side. It bends left and right;
+  // the lanes stay put under you, so the channel ahead is bent relative to where you are each frame.
+  const SL_UP = 30, SL_H = 8, SL_LEN = 72;
+  const slideY = (s) => s <= 0 ? 0 : s < SL_UP ? SL_H * s / SL_UP : s < SL_UP + SL_LEN ? SL_H * (1 - (s - SL_UP) / SL_LEN) : 0;
+  const slideC = (s) => { const u = THREE.MathUtils.clamp((s - SL_UP) / SL_LEN, 0, 1); return 6 * Math.sin(3 * Math.PI * u) * Math.sin(Math.PI * u); };
+  const slideD = (s) => slideC(s + 0.5) - slideC(s - 0.5);           // its slope dx/ds
+  let slideSP = 0, slideBank = 0, camRoll = 0;
+  const slideWater = new THREE.MeshStandardMaterial({ color: 0x7fa9a6, roughness: 0.15, metalness: 0.3, map: (() => {   // streaks that run downhill
+    const c = document.createElement('canvas'); c.width = 64; c.height = 256;
+    const x = c.getContext('2d');
+    x.fillStyle = '#5f8784'; x.fillRect(0, 0, 64, 256);
+    for (let i = 0; i < 26; i++) { x.fillStyle = `rgba(230,245,245,${0.25 + Math.random() * 0.4})`; x.fillRect(Math.random() * 64, Math.random() * 256, 1.5 + Math.random() * 2, 18 + Math.random() * 40); }
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(3, 0.5); t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  })() });                                                     // where you are along it
+  const slideBend = (s) => slideC(s) - slideC(slideSP) - slideD(slideSP) * (s - slideSP);
   function buildFlood() {
-    const len = 70;
-    piece.len = len;
-    const w = new THREE.Mesh(new THREE.PlaneGeometry(8.6, len), floodMat);
-    w.rotation.x = -Math.PI / 2;
-    w.position.set(0, 0.05, -len / 2);
-    pieceGroup.add(w);
-    // floating crates: one or two lanes of each row, never all three
+    piece.len = SL_UP + SL_LEN + 4;
+    piece.segs = [];
+    // the hill: an earth wedge you run up
+    const hill = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(SL_UP + 0.5, 0), new THREE.Vector2(SL_UP + 0.5, SL_H), new THREE.Vector2(SL_UP, SL_H)]);
+    const hg = new THREE.ExtrudeGeometry(hill, { depth: 9.2, bevelEnabled: false });
+    hg.rotateY(Math.PI / 2).translate(-4.6, 0, 0);
+    pieceGroup.add(new THREE.Mesh(hg, vMat(0x8a5a35, { flatShading: true })));
+    // the channel, in 2 m segments that each sit on their own bit of hill
+    const pitch = Math.atan(SL_H / SL_LEN);
+    const earth = vMat(0x8a5a35), moundMats = [earth, earth, vMat(0x2c4a47), earth, earth, earth];   // dark top, so the joins in the bends don't show
+    for (let s = SL_UP; s < SL_UP + SL_LEN + 4; s += 2) {
+      const g = new THREE.Group(), h = slideY(s + 1);
+      g.rotation.order = 'YXZ';
+      g.rotation.x = s < SL_UP + SL_LEN ? -pitch : 0;
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(8.6, 2.5), slideWater);
+      water.rotation.x = -Math.PI / 2; water.position.y = 0.05;
+      g.add(water);
+      [-1, 1].forEach((sd) => { const w = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.9, 2.4), concreteMat); w.position.set(sd * 4.45, 0.3, 0); g.add(w); });
+      if (h > 0.05) { const m = new THREE.Mesh(new THREE.BoxGeometry(8.9, h, 2.0), moundMats); m.position.y = -h / 2 - 0.25; g.add(m); }
+      pieceGroup.add(g);
+      piece.segs.push({ g, s: s + 1 });
+    }
+    // floating crates: one or two lanes of each row, never all three; coins show the free lane
     for (let r = 0; r < 4; r++) {
-      const z = -14 - r * 13, free = Math.floor(Math.random() * 3);
+      const s = SL_UP + 14 + r * 13, free = Math.floor(Math.random() * 3);
       [0, 1, 2].filter((l) => l !== free && (Math.random() < 0.6 || l === (free + 1) % 3)).forEach((l) => {
-        const m = pbox(1.0, 0.55, 1.0, woodMat, LANES[l], 0.2, z);
+        const m = pbox(1.0, 0.55, 1.0, woodMat, LANES[l], 0.2, -s);
         m.rotation.y = Math.random();
         const band = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.1, 1.02), vMat(0x5c3a1e));   // a darker plank round the middle
         band.position.y = 0.05;
         m.add(band);
-        piece.hazards.push({ m, x: LANES[l], z });
+        piece.hazards.push({ m, x: LANES[l], z: -s, s });
       });
-      for (let c = 0; c < 3; c++) pieceCoin(LANES[free], 0.7, z + 4 - c * 2.5);
+      for (let c = 0; c < 3; c++) pieceCoin(LANES[free], 0.7, -(s - 4 + c * 2.5));
     }
   }
   function buildZipline() {
@@ -2516,7 +2550,7 @@ function createGame(idx) {
     else if (kind === 'zipline') buildZipline();
     else if (kind === 'roofs') buildRoofs();
     else buildForest();
-    toast(kind === 'flood' ? 'Flooded street ahead! Surf it' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? 'Ramp ahead: up on the rooftops!' : 'The dark forest... nobody goes in there');
+    toast(kind === 'flood' ? 'Up the hill, then surf the drain down!' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? 'Ramp ahead: up on the rooftops!' : 'The dark forest... nobody goes in there');
   }
   function clearPiece() {
     if (piece && piece.kind === 'forest') endForest();
@@ -2524,6 +2558,7 @@ function createGame(idx) {
     pieceGroup.clear();
     piece = null;
     inFlood = false;
+    slideBank = 0;
     zipping = false;
     wake.visible = false;
   }
@@ -2540,14 +2575,30 @@ function createGame(idx) {
     for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
 
     if (piece.kind === 'flood') {
-      inFlood = zs >= 0 && zs - piece.len <= 0 && flightTimer <= 0;
+      slideSP = zs;
+      inFlood = zs >= SL_UP && zs < SL_UP + SL_LEN + 2 && flightTimer <= 0;
+      const ground = slideY(zs);
       if (inFlood && !isJumping) { isSliding = true; slideTimer = Math.max(slideTimer, 0.25); }
-      wake.visible = inFlood && y < 0.3;
-      if (wake.visible) { wake.position.set(x, 0.08, 1.3); wake.scale.set(1 + Math.sin(runTime * 30) * 0.12, 1, 1); }
-      for (const hz of piece.hazards) {
-        hz.m.position.y = 0.2 + Math.sin(runTime * 3 + hz.z) * 0.06;
-        if (!hz.hit && Math.abs(zs + hz.z) < 0.7 && Math.abs(x - hz.x) < 0.95 && y < 0.6) { hz.hit = true; stumble(); }
+      wake.visible = inFlood && y < ground + 0.3;
+      if (wake.visible) { wake.position.set(x, ground + 0.08, 1.3); wake.scale.set(1 + Math.sin(runTime * 30) * 0.12, 1, 1); }
+      const yaw0 = Math.atan(slideD(zs));
+      slideWater.map.offset.y += delta * runSpeed / 5;
+      for (const sg of piece.segs) {
+        sg.g.position.set(slideBend(sg.s), slideY(sg.s), -sg.s);
+        sg.g.rotation.y = -(Math.atan(slideD(sg.s)) - yaw0);
       }
+      for (const hz of piece.hazards) {
+        hz.m.position.set(hz.x + slideBend(hz.s), slideY(hz.s) + 0.2 + Math.sin(runTime * 3 + hz.z) * 0.06, hz.z);
+        if (!hz.hit && Math.abs(zs + hz.z) < 0.7 && Math.abs(x - hz.x) < 0.95 && y < ground + 0.6) { hz.hit = true; stumble(); }
+      }
+      for (const c of coins) {
+        if (!c.visible || !c.userData.piece) continue;
+        const cs = zs - c.position.z;
+        c.position.x = c.userData.baseX + slideBend(cs);
+        c.position.y = c.userData.baseY + slideY(cs);
+      }
+      // lean into the bends
+      slideBank = inFlood ? THREE.MathUtils.clamp((slideD(zs + 1) - slideD(zs - 1)) * 2.2, -0.4, 0.4) : 0;
     } else if (piece.kind === 'zipline') {
       const edge = zs - 1;                                   // world z of the gutter's near lip
       if (!zipping && !piece.used && edge > -6 && edge < 1.5 && (isJumping || boostTimer > 0) && flightTimer <= 0) {
@@ -2995,7 +3046,7 @@ function createGame(idx) {
 
     // --- speed (eases smoothly towards the tier speed) ---
     const rampSpeed = Math.min(MAX_SPEED, BASE_SPEED + distance * SPEED_RAMP);
-    const targetSpeed = rampSpeed + (boostTimer > 0 ? BOOST_EXTRA_SPEED : 0) + (inFlood ? 5 : 0);   // surfing the flood is fast
+    const targetSpeed = rampSpeed + (boostTimer > 0 ? BOOST_EXTRA_SPEED : 0) + (inFlood ? 7 : 0);   // surfing down the slide is fast
     runSpeed += (targetSpeed - runSpeed) * Math.min(1, SPEED_EASE * delta);
 
     const step = runSpeed * delta;
@@ -3047,7 +3098,7 @@ function createGame(idx) {
     const prevX = playerRoot.position.x;
     if (!turn) playerRoot.position.x += (targetX - playerRoot.position.x) * 16 * delta;
     const vx = (playerRoot.position.x - prevX) / Math.max(delta, 0.001);
-    playerVisual.rotation.z = THREE.MathUtils.clamp(-vx * 0.035, -0.25, 0.25);
+    playerVisual.rotation.z = THREE.MathUtils.clamp(-vx * 0.035, -0.25, 0.25) + slideBank;
 
     // --- vertical movement + animation mode ---
     let mode = 'run';
@@ -3118,11 +3169,13 @@ function createGame(idx) {
     updatePureWater(delta, step);
     updateStones(delta);
 
-    // --- camera follows height a little ---
-    const flightLift = playerRoot.position.y * 0.65;
+    // --- camera follows height a little (all the way on the hill: the slope behind you is higher than you) ---
+    const flightLift = playerRoot.position.y * (piece && piece.kind === 'flood' && pieceGroup.position.z > 0 ? 1 : 0.65);
     camera.position.y += (BASE_CAM_Y + flightLift - camera.position.y) * 6 * delta;
     camLookTarget.y += (BASE_LOOK_Y + flightLift * 0.85 - camLookTarget.y) * 6 * delta;
     camera.lookAt(camLookTarget);
+    camRoll += (slideBank * 0.35 - camRoll) * 4 * delta;              // the camera tips a little with you on the waterslide
+    camera.rotateZ(camRoll);
 
     // --- road chunks loop ---
     for (const chunk of roadPool) {
