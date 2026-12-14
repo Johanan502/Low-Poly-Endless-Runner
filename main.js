@@ -66,8 +66,8 @@ const BASE_LOOK_Y = 1.15;
 const LANES = [-2.3, 0, 2.3];
 
 // Key bindings. 1 player: everything works. 2 players: P1 = WASD, P2 = arrows.
-const KEYS_WASD = { a: 'left', A: 'left', d: 'right', D: 'right', w: 'jump', W: 'jump', s: 'slide', S: 'slide' };
-const KEYS_ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'jump', ArrowDown: 'slide' };
+const KEYS_WASD = { a: 'left', A: 'left', d: 'right', D: 'right', w: 'jump', W: 'jump', s: 'slide', S: 'slide', e: 'throw', E: 'throw' };
+const KEYS_ARROWS = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'jump', ArrowDown: 'slide', Enter: 'throw' };
 const KEYS_BOTH = { ...KEYS_WASD, ...KEYS_ARROWS, ' ': 'jump' };
 
 /* =====================================================================
@@ -894,6 +894,12 @@ function createHud(idx) {
     hud.heatEl.textContent = "They're on you!";
     hud.heatEl.style.cssText = 'display:none;margin-top:6px;font-size:0.82em;font-weight:800;color:#ff3b30;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
     (speedTierEl || coinEl || scoreEl).insertAdjacentElement('afterend', hud.heatEl);
+    hud.waterEl = document.createElement('div');
+    hud.waterEl.style.cssText = 'display:none;margin-top:6px;font-size:0.82em;font-weight:800;color:#bfe9ff;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
+    hud.heatEl.insertAdjacentElement('afterend', hud.waterEl);
+    hud.msgEl = document.createElement('div');
+    hud.msgEl.style.cssText = 'display:none;margin-top:6px;font-size:0.82em;font-weight:800;color:#ffd166;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
+    hud.waterEl.insertAdjacentElement('afterend', hud.msgEl);
   }
   hud.speedTierEl = speedTierEl;
   hud.powerUpHudEl = powerUpHudEl;
@@ -998,6 +1004,12 @@ function createGame(idx) {
       if (Math.abs(u) <= 2.4 + reach) floor = Math.max(floor, ROOF_Y);
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
+    if (piece && piece.kind === 'roofs' && Math.abs(x) < 4.4) {
+      const zs = pieceGroup.position.z, d = zs - z;             // how far into the set piece
+      if (d >= 0 && d <= RAMP_B) floor = Math.max(floor, (ROOF_B * d) / RAMP_B);
+      // a roof only holds you if you're up there: from the ground its wall is in the way
+      if (y > ROOF_B - 0.4) for (const b of piece.blocks) if (z <= zs + b.z0 + 0.05 && z >= zs + b.z1 - 0.05) floor = Math.max(floor, ROOF_B);
+    }
     return floor;
   }
   function laneBlocked(lane) {
@@ -1009,7 +1021,7 @@ function createGame(idx) {
     });
   }
   function shift(lane) {
-    if (!playing || lane < 0 || lane > 2) return;
+    if (!playing || lane < 0 || lane > 2 || zipping) return;
     const beside = hawkers.find((h) => (h.state === 'stand' || h.state === 'walk') && Math.abs(h.g.position.z) < 0.9 && Math.abs(h.x - LANES[lane]) < 0.75);
     if (beside && playerRoot.position.y < 2.0) { hitHawker(beside); return; }
     if (laneBlocked(lane)) stumble();
@@ -1027,6 +1039,7 @@ function createGame(idx) {
   }
   let jumpFromY = 0;
   function jump() {
+    if (zipping) return;
     if (playing) lastMoveAt = runTime;
     if (playing && !isJumping && flightTimer <= 0) {
       jumpFromY = playerRoot.position.y;
@@ -1037,7 +1050,7 @@ function createGame(idx) {
     }
   }
   function slide() {
-    if (!playing || flightTimer > 0) return;
+    if (!playing || flightTimer > 0 || zipping) return;
     lastMoveAt = runTime;
     if (isJumping) {
       // Subway style: swipe down in the air drops you back to the ground fast
@@ -1054,6 +1067,7 @@ function createGame(idx) {
     else if (action === 'right') moveRight();
     else if (action === 'jump') jump();
     else if (action === 'slide') slide();
+    else if (action === 'throw') throwWater();
   }
 
   /* ---------- Body animation: clips if the model has them, bones if not ---------- */
@@ -1963,9 +1977,15 @@ function createGame(idx) {
         const coin = coins.find((item) => !item.visible);
         if (!coin) break;
         coin.userData.isAirCoin = false;
+        coin.userData.piece = false;
         coin.position.set(LANES[safeLane], 1.1, zPos + 12 - c * 2.2);
         coin.visible = true;
       }
+    }
+
+    if (Math.random() < 0.22) {
+      const pw = pureWaters.find((p) => !p.visible);
+      if (pw) { pw.position.set(LANES[safeLane], 1.0, zPos + 3); pw.visible = true; }
     }
 
     const anyPickupVisible = powerUps.some((p) => p.visible);
@@ -2243,6 +2263,14 @@ function createGame(idx) {
     clearJunction();
     turn = null;
     distToJunction = 160;
+    clearPiece();
+    distToPiece = 300;
+    pureWater = 0;
+    showWater();
+    pureWaters.forEach((p) => (p.visible = false));
+    thrown.visible = false;
+    toastT = 0;
+    if (hud.msgEl) hud.msgEl.style.display = 'none';
     playerRoot.rotation.y = 0;
     nextChunkSequenceIndex = 0;
     roadPool.forEach((chunk, i) => {
@@ -2287,6 +2315,279 @@ function createGame(idx) {
     if (api.onOver) api.onOver(api);
   }
 
+  /* ---------- Set pieces: a flooded street, a zipline over a gutter, rooftops ---------- */
+  const ROOF_B = 3.0, RAMP_B = 6;
+  const PIECES = ['flood', 'zipline', 'roofs'];
+  const pieceGroup = new THREE.Group();          // the piece's own props, moving with the road; local z 0 is where it starts
+  scene.add(pieceGroup);
+  let piece = null, distToPiece = 300, lastKind = null, nextKind = null, inFlood = false, zipping = false;
+  const floodMat = new THREE.MeshStandardMaterial({ color: 0x6f8f8c, roughness: 0.12, metalness: 0.35, transparent: true, opacity: 0.88 });
+  const gutterMat = new THREE.MeshStandardMaterial({ color: 0x3d4a2e, roughness: 0.2, metalness: 0.3 });
+  const concreteMat = vMat(0x9a958c), ropeMat = vMat(0x2b2b2b), woodMat = vMat(0x8a5a32), roofMat = vMat(0x7d7a74);
+  const windowMat = vMat(0x2b3a42, { roughness: 0.3 }), tankMat = vMat(0x161616, { roughness: 0.5 });
+  const WALLS = [0xe9c46a, 0xf4a261, 0x8ecae6, 0xe5e5e5, 0xb5e48c, 0xd4a5a5].map((c) => vMat(c));
+  const wake = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 3.2), new THREE.MeshBasicMaterial({ map: (() => {
+    // a V of foam that fades out behind you
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 128;
+    const x = c.getContext('2d');
+    for (let i = 0; i < 260; i++) {
+      const v = Math.random(), side = Math.random() < 0.5 ? -1 : 1, spread = 6 + v * 26;
+      x.fillStyle = `rgba(255,255,255,${(1 - v) * 0.8})`;
+      x.beginPath(); x.arc(32 + side * spread * Math.random(), v * 128, 1.5 + (1 - v) * 3, 0, Math.PI * 2); x.fill();
+    }
+    return new THREE.CanvasTexture(c);
+  })(), transparent: true, depthWrite: false }));
+  wake.rotation.x = -Math.PI / 2;
+  wake.visible = false;
+  scene.add(wake);
+  function pbox(w, h, d, mat, x, y, z) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    pieceGroup.add(m);
+    return m;
+  }
+  function pieceCoin(x, y, localZ) {
+    const c = coins.find((k) => !k.visible);
+    if (!c) return;
+    c.userData.isAirCoin = false;
+    c.userData.piece = true;
+    c.position.set(x, y, pieceGroup.position.z + localZ);
+    c.visible = true;
+  }
+  function toast(t) {
+    if (!hud.msgEl) return;
+    hud.msgEl.textContent = t;
+    hud.msgEl.style.display = 'block';
+    toastT = 2.6;
+  }
+  let toastT = 0;
+
+  function buildFlood() {
+    const len = 70;
+    piece.len = len;
+    const w = new THREE.Mesh(new THREE.PlaneGeometry(8.6, len), floodMat);
+    w.rotation.x = -Math.PI / 2;
+    w.position.set(0, 0.05, -len / 2);
+    pieceGroup.add(w);
+    // floating crates: one or two lanes of each row, never all three
+    for (let r = 0; r < 4; r++) {
+      const z = -14 - r * 13, free = Math.floor(Math.random() * 3);
+      [0, 1, 2].filter((l) => l !== free && (Math.random() < 0.6 || l === (free + 1) % 3)).forEach((l) => {
+        const m = pbox(1.0, 0.55, 1.0, woodMat, LANES[l], 0.2, z);
+        m.rotation.y = Math.random();
+        const band = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.1, 1.02), vMat(0x5c3a1e));   // a darker plank round the middle
+        band.position.y = 0.05;
+        m.add(band);
+        piece.hazards.push({ m, x: LANES[l], z });
+      });
+      for (let c = 0; c < 3; c++) pieceCoin(LANES[free], 0.7, z + 4 - c * 2.5);
+    }
+  }
+  function buildZipline() {
+    const gap = Math.max(18, runSpeed * 1.1 + 6);
+    piece.len = gap + 2;
+    piece.gap = gap;
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(30, gap), gutterMat);
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(0, 0.06, -1 - gap / 2);
+    pieceGroup.add(water);
+    pbox(30, 0.2, 0.45, concreteMat, 0, 0.1, -1);
+    pbox(30, 0.2, 0.45, concreteMat, 0, 0.1, -1 - gap);
+    const A = new THREE.Vector3(0, 4.85, 1), B = new THREE.Vector3(0, 3.85, -gap - 2.5);
+    [[A.z, A.y + 0.15], [B.z, B.y + 0.15]].forEach(([z, h]) => {      // a gantry over the road at each end
+      [-4.9, 4.9].forEach((x) => pbox(0.25, h, 0.25, woodMat, x, h / 2, z));
+      pbox(10.1, 0.25, 0.25, woodMat, 0, h, z);
+    });
+    const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, A.distanceTo(B), 6), ropeMat);
+    rope.position.copy(A).add(B).multiplyScalar(0.5);
+    rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
+    pieceGroup.add(rope);
+    const handle = new THREE.Group();
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.07, 0.07), vMat(0xc0392b));
+    bar.position.y = -0.35;
+    handle.add(bar, new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.35, 0.03), ropeMat));
+    handle.children[1].position.y = -0.17;
+    pieceGroup.add(handle);
+    Object.assign(piece, { A, B, handle });
+    handle.position.set(0, A.y, A.z - 0.6);
+    for (let c = 0; c < 6; c++) {                         // coins to catch on the way across, at body height under the rope
+      const lz = -3 - c * (gap / 6);
+      pieceCoin(0, ropeY(lz) - 1.4, lz);
+    }
+  }
+  function ropeY(localZ) {
+    return piece.A.y + ((piece.B.y - piece.A.y) * (piece.A.z - localZ)) / (piece.A.z - piece.B.z);
+  }
+  function buildRoofs() {
+    const slope = Math.hypot(RAMP_B, ROOF_B);
+    const ramp = pbox(8.4, 0.2, slope, woodMat, 0, ROOF_B / 2, -RAMP_B / 2);
+    ramp.rotation.x = Math.atan2(ROOF_B, RAMP_B);
+    let z = -RAMP_B, gap = 0;
+    const n = 4 + (Math.random() < 0.5 ? 1 : 0);
+    for (let i = 0; i < n; i++) {
+      const len = 10 + Math.random() * 8;
+      pbox(8.6, ROOF_B, len, WALLS[(i + Math.floor(Math.random() * 6)) % 6], 0, ROOF_B / 2, z - len / 2);
+      pbox(8.8, 0.14, len + 0.2, roofMat, 0, ROOF_B + 0.02, z - len / 2);
+      [-1, 1].forEach((side) => {
+        pbox(0.2, 0.4, len, roofMat, side * 4.3, ROOF_B + 0.2, z - len / 2);            // low wall along the edge
+        for (let wz = z - 2; wz > z - len + 1.5; wz -= 3.2) {                          // windows down the side
+          pbox(0.06, 0.9, 1.1, windowMat, side * 4.32, ROOF_B * 0.55, wz);
+        }
+      });
+      if (Math.random() < 0.7) {                                                        // a black polytank off the lanes
+        const t = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.1, 14), tankMat);
+        t.position.set((Math.random() < 0.5 ? -1 : 1) * 3.75, ROOF_B + 0.62, z - 2 - Math.random() * (len - 4));
+        pieceGroup.add(t);
+      }
+      piece.blocks.push({ z0: z, z1: z - len });
+      const lane = Math.floor(Math.random() * 3);
+      for (let c = 0; c < 3; c++) pieceCoin(LANES[lane], ROOF_B + 0.9, z - 3 - c * 2.5);
+      gap = 2.4 + Math.random() * 1.2;
+      if (i < n - 1) pieceCoin(LANES[lane], ROOF_B + 1.7, z - len - gap / 2);   // a coin over each gap, for the brave
+      z -= len + gap;
+    }
+    piece.len = -(z + gap);
+    const pw = pureWaters.find((p) => !p.visible);
+    if (pw) { pw.position.set(LANES[Math.floor(Math.random() * 3)], ROOF_B + 0.9, pieceGroup.position.z + piece.blocks[1].z0 - 4); pw.visible = true; }
+  }
+  function startPiece(kind) {
+    kind = kind || pickRandom(PIECES.filter((k) => k !== lastKind));
+    lastKind = kind;
+    pieceGroup.position.set(0, 0, -85);
+    piece = { kind, len: 0, hazards: [], blocks: [] };
+    if (kind === 'flood') buildFlood();
+    else if (kind === 'zipline') buildZipline();
+    else buildRoofs();
+    toast(kind === 'flood' ? 'Flooded street ahead! Surf it' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : 'Ramp ahead: up on the rooftops!');
+  }
+  function clearPiece() {
+    pieceGroup.traverse((o) => o.geometry && o.geometry.dispose());
+    pieceGroup.clear();
+    piece = null;
+    inFlood = false;
+    zipping = false;
+    wake.visible = false;
+  }
+  function updatePiece(delta, step) {
+    if (toastT > 0 && (toastT -= delta) <= 0 && hud.msgEl) hud.msgEl.style.display = 'none';
+    if (!piece) return;
+    const zs = (pieceGroup.position.z += step), x = playerRoot.position.x, y = playerRoot.position.y;
+    // nothing else on the road inside the piece
+    const near = zs + 3, far = zs - piece.len - 3, inside = (z) => z < near && z > far;
+    for (const o of obstacles) if (o.visible && inside(o.position.z)) o.visible = false;
+    for (const c of coins) if (c.visible && !c.userData.piece && !c.userData.isAirCoin && inside(c.position.z)) c.visible = false;
+    for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
+    for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
+
+    if (piece.kind === 'flood') {
+      inFlood = zs >= 0 && zs - piece.len <= 0 && flightTimer <= 0;
+      if (inFlood && !isJumping) { isSliding = true; slideTimer = Math.max(slideTimer, 0.25); }
+      wake.visible = inFlood && y < 0.3;
+      if (wake.visible) { wake.position.set(x, 0.08, 1.3); wake.scale.set(1 + Math.sin(runTime * 30) * 0.12, 1, 1); }
+      for (const hz of piece.hazards) {
+        hz.m.position.y = 0.2 + Math.sin(runTime * 3 + hz.z) * 0.06;
+        if (!hz.hit && Math.abs(zs + hz.z) < 0.7 && Math.abs(x - hz.x) < 0.95 && y < 0.6) { hz.hit = true; stumble(); }
+      }
+    } else if (piece.kind === 'zipline') {
+      const edge = zs - 1;                                   // world z of the gutter's near lip
+      if (!zipping && !piece.used && edge > -6 && edge < 1.5 && (isJumping || boostTimer > 0) && flightTimer <= 0) {
+        zipping = true;
+        piece.used = true;
+        toast('Hold on!');
+      }
+      if (zipping) {
+        const lz = -zs;                                       // your place along the rope, in the piece's frame
+        currentLane = 1;
+        playerRoot.position.y = ropeY(lz) - 2.35;
+        piece.handle.position.set(0, ropeY(lz), lz);
+        if (lz < piece.B.z + 1.2) { zipping = false; velocityY = 0; }   // let go over the far side
+      } else if (edge > 0 && edge - piece.gap < 0 && y < 0.15 && flightTimer <= 0 && playing) {
+        caught = false;                                       // straight into the gutter
+        endGame();
+      }
+    } else {
+      for (const b of piece.blocks) {                         // the wall of a building you didn't get up onto
+        if (zs + b.z0 > -0.3 && zs + b.z1 < 0.3 && y < ROOF_B - 0.3 && flightTimer <= 0 && playing) { caught = false; endGame(); }
+      }
+    }
+    if (zs - piece.len > 14) {
+      clearPiece();
+      distToPiece = 260 + Math.random() * 200;
+    }
+  }
+
+  /* ---------- Pure water: pick it up, throw it back at the boys ---------- */
+  let pureWater = 0;
+  const pureWaters = [];
+  for (let i = 0; i < 4; i++) {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.3), new THREE.MeshStandardMaterial({ color: 0xf4f9ff, roughness: 0.2, transparent: true, opacity: 0.92 })));
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.43, 0.15, 0.08), vMat(0x1e88e5));
+    g.add(band);
+    g.scale.setScalar(1.6);
+    g.visible = false;
+    scene.add(g);
+    pureWaters.push(g);
+  }
+  const thrown = pureWaters[0].clone();
+  thrown.visible = false;
+  thrown.scale.setScalar(1.2);
+  scene.add(thrown);
+  const thrownV = new THREE.Vector3();
+  const splash = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), new THREE.MeshBasicMaterial({ color: 0xd8f1ff, transparent: true, opacity: 0.7 }));
+  splash.visible = false;
+  scene.add(splash);
+  function showWater() {
+    if (!hud.waterEl) return;
+    hud.waterEl.style.display = pureWater > 0 ? 'block' : 'none';
+    hud.waterEl.textContent = `💧 Pure water ×${pureWater}  (E / Enter / tap to throw)`;
+  }
+  function throwWater() {
+    if (!playing || pureWater <= 0 || thrown.visible) return;
+    pureWater--;
+    showWater();
+    thrown.position.set(playerRoot.position.x, playerRoot.position.y + 1.6, 0.3);
+    thrownV.set(0, 3.5, 11);
+    thrown.visible = true;
+  }
+  function updatePureWater(delta, step) {
+    for (const p of pureWaters) {
+      if (!p.visible) continue;
+      p.position.z += step;
+      p.rotation.y += 3 * delta;
+      if (p.position.distanceTo(playerCenter) < 1.1) {
+        p.visible = false;
+        pureWater = Math.min(3, pureWater + 1);
+        showWater();
+        toast('Pure water! Throw it at them');
+      } else if (p.position.z > 10) p.visible = false;
+    }
+    if (thrown.visible) {
+      thrown.position.addScaledVector(thrownV, delta);
+      thrownV.y -= 14 * delta;
+      thrown.rotation.x += 12 * delta;
+      const target = chasers.find((c) => c.g.visible && thrown.position.z >= c.z - 0.3);
+      if (target || thrown.position.y < 0) {
+        thrown.visible = false;
+        splash.position.copy(thrown.position).setY(Math.max(0.4, thrown.position.y));
+        splash.scale.setScalar(0.3);
+        splash.visible = true;
+        if (target) {                                         // soaked: they slip and fall back, and the heat is off
+          heatTimer = 0;
+          chasers.forEach((c) => (c.z = CHASE_FAR + 3));
+          score += 50;
+          toast('Splash! +50');
+        }
+      }
+    }
+    if (splash.visible) {
+      splash.scale.multiplyScalar(1 + 6 * delta);
+      splash.material.opacity -= 1.6 * delta;
+      if (splash.material.opacity <= 0) { splash.visible = false; splash.material.opacity = 0.7; }
+    }
+  }
+
   /* ---------- Per-frame update ---------- */
   function updateGame(delta) {
     // --- speed tier by distance run ---
@@ -2329,7 +2630,7 @@ function createGame(idx) {
 
     // --- speed (eases smoothly towards the tier speed) ---
     const rampSpeed = Math.min(MAX_SPEED, BASE_SPEED + distance * SPEED_RAMP);
-    const targetSpeed = rampSpeed + (boostTimer > 0 ? BOOST_EXTRA_SPEED : 0);
+    const targetSpeed = rampSpeed + (boostTimer > 0 ? BOOST_EXTRA_SPEED : 0) + (inFlood ? 5 : 0);   // surfing the flood is fast
     runSpeed += (targetSpeed - runSpeed) * Math.min(1, SPEED_EASE * delta);
 
     const step = runSpeed * delta;
@@ -2348,9 +2649,11 @@ function createGame(idx) {
 
     // --- wave spawner: spacing grows with speed so it stays fair ---
     distToJunction -= step;
-    if (distToJunction <= 0 && !junction) spawnJunction();
+    if (distToJunction <= 0 && !junction && !piece) spawnJunction();
+    distToPiece -= step;
+    if (distToPiece <= 0 && !piece && !junction && !turn) { startPiece(nextKind); nextKind = null; }
     distToNextWave -= step;
-    if (distToNextWave <= 0) {
+    if (distToNextWave <= 0 && !(piece && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece
       spawnWave(-75);
       distToNextWave = 21 + runSpeed * 0.55;
     }
@@ -2391,6 +2694,11 @@ function createGame(idx) {
       playerVisual.scale.y = 1;
       playerRoot.position.y += (FLIGHT_HEIGHT - playerRoot.position.y) * 8 * delta;
       mode = 'fly';
+    } else if (zipping) {
+      isJumping = false;                                 // hanging from the handle: the Fly clip's fists overhead, body upright
+      isSliding = false;
+      velocityY = 0;
+      mode = 'fly';
     } else {
       if (isSliding) {
         slideTimer -= delta;
@@ -2425,9 +2733,10 @@ function createGame(idx) {
       playAction(mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
       if (actions.run) actions.run.timeScale = THREE.MathUtils.clamp(runSpeed / 12, 0.8, 3.0);
       // flying with the Fly clip: tip the whole body forward so the overhead fists lead, superhero style
-      const targetLean = mode === 'fly' ? (actions.fly ? -1.25 : -0.3) : mode === 'slide' && useSquashForSlide ? 0.35 : 0;
+      const targetLean = zipping ? 0 : mode === 'fly' ? (actions.fly ? -1.25 : -0.3) : mode === 'slide' && useSquashForSlide ? 0.35 : 0;
       leanX += (targetLean - leanX) * Math.min(1, 12 * delta);
       mixer.update(delta);
+      if (inFlood && mode === 'slide' && actions.slide && actions.slide.time > 0.62) actions.slide.time = 0.62;   // hold the surf
       if (runnerFace) runnerFace.update();
     } else {
       updateProceduralPose(delta, mode === 'slide' && !useSquashForSlide ? 'slide' : mode);
@@ -2437,6 +2746,9 @@ function createGame(idx) {
     if (hud.heatEl) hud.heatEl.style.display = heatTimer > 0 ? 'block' : 'none';
     playerVisual.rotation.x = leanX;
     if (turn) { updateTurn(delta, step); return; }
+    updatePiece(delta, step);
+    if (!playing) return;
+    updatePureWater(delta, step);
 
     // --- camera follows height a little ---
     const flightLift = playerRoot.position.y * 0.65;
@@ -2586,7 +2898,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
@@ -2890,6 +3202,7 @@ window.addEventListener('touchend', (e) => {
     if (dy < -30) g.act('jump');
     else if (dy > 30) g.act('slide');
   }
+  if (Math.abs(dx) < 12 && Math.abs(dy) < 12) g.act('throw');   // a tap throws pure water
 });
 
 window.addEventListener('blur', () => {
