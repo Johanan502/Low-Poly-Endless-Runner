@@ -680,6 +680,8 @@ const darkGlass = vMat(0x1d2329, { roughness: 0.3 });
 const tyreMat = vMat(0x151515, { roughness: 0.95 });
 const headlightMat = vMat(0xfff3b0, { emissive: 0xffe08a, emissiveIntensity: 0.9 });
 const tailMat = vMat(0xb3261e, { emissive: 0x7a0f0a, emissiveIntensity: 0.6 });
+const ROOF_Y = 2.1;                      // top of a trotro's roof rack: you can run along it
+const RAMP_LEN = 2.6;                    // a plank ramp up the back of a parked trotro
 const vBox = (w, h, d, mat, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); return m; };
 function wheel(r, w, x, y, z) {
   const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 14), tyreMat);
@@ -694,8 +696,6 @@ function buildTrotro() {
   g.add(vBox(1.92, 0.12, 4.82, vMat(0x2b2b2b), 0, 0.5, 0));                // bumper line
   g.add(vBox(1.92, 0.14, 4.82, vMat(0xb3261e), 0, 1.0, 0));                // stripe
   g.add(vBox(1.6, 0.12, 3.4, vMat(0x4a4a4a), 0, 2.04, -0.3));              // roof rack
-  for (const [w, h, d, c, x, z] of [[0.7, 0.35, 0.6, 0x7a3e9d, -0.4, -1.2], [0.6, 0.45, 0.8, 0x2f6fb5, 0.35, -0.2], [0.8, 0.3, 0.6, 0xe0a030, -0.2, 0.8]])
-    g.add(vBox(w, h, d, vMat(c), x, 2.1 + h / 2, z));                       // luggage on the rack
   g.add(vBox(0.3, 0.16, 0.05, headlightMat, -0.62, 0.78, 2.42), vBox(0.3, 0.16, 0.05, headlightMat, 0.62, 0.78, 2.42));
   g.add(vBox(0.22, 0.2, 0.05, tailMat, -0.75, 0.85, -2.42), vBox(0.22, 0.2, 0.05, tailMat, 0.75, 0.85, -2.42));
   const sign = (z, ry) => {
@@ -704,6 +704,16 @@ function buildTrotro() {
   };
   g.add(sign(2.43, 0), sign(-2.43, Math.PI));                              // slogan front and back
   for (const [x, z] of [[-0.86, 1.6], [0.86, 1.6], [-0.86, -1.6], [0.86, -1.6]]) g.add(wheel(0.38, 0.28, x, 0.38, z));
+  return g;
+}
+function buildRamp() {                   // sits behind the bus's back (local -Z), rising to the roof
+  const g = new THREE.Group(), wood = vMat(0x9c663b, { roughness: 0.9 }), len = Math.hypot(RAMP_LEN, ROOF_Y);
+  for (const x of [-0.5, 0, 0.5]) {
+    const plank = vBox(0.42, 0.08, len, wood, x, 0, 0);
+    g.add(plank);
+  }
+  g.position.set(0, ROOF_Y / 2, -2.4 - RAMP_LEN / 2);
+  g.rotation.x = -Math.atan2(ROOF_Y, RAMP_LEN);
   return g;
 }
 function buildOkada() {
@@ -973,6 +983,16 @@ function createGame(idx) {
   let slideTimer = 0;
 
   // swiping into the side of something beside you: you bounce off it and stumble
+  function floorUnder(x) {
+    let floor = 0;
+    for (const o of obstacles) {
+      if (!o.visible || o.userData.vehicle !== 'trotro' || Math.abs(o.position.x - x) > 0.95) continue;
+      const u = -o.position.z;                     // where you are along it: the bus spans |u| <= 2.4, its ramp 2.4..2.4+RAMP_LEN
+      if (Math.abs(u) <= 2.4) floor = Math.max(floor, ROOF_Y);
+      else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
+    }
+    return floor;
+  }
   function laneBlocked(lane) {
     if (playerRoot.position.y > 1.2 || flightTimer > 0) return false;
     return obstacles.some((o) => {
@@ -1638,6 +1658,7 @@ function createGame(idx) {
   for (const v of vehicles) {
     finalizeObstacle(v, v.name === 'okada', 0);
     v.userData.vehicle = v.name;
+    if (v.name === 'trotro') { v.userData.ramp = buildRamp(); v.add(v.userData.ramp); }
     v.visible = false;
     scene.add(v);
     obstacles.push(v);
@@ -1690,6 +1711,21 @@ function createGame(idx) {
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
     v.visible = true;
+    if (v.userData.ramp) {
+      v.userData.ramp.visible = speed === 0 && Math.random() < 0.6;
+      // cedis along the roof (and up the ramp) of parked trotros
+      if (speed === 0) {
+        const spots = [-1.6, 0, 1.6].map((dz) => [zPos + dz, ROOF_Y + 0.9]);
+        if (v.userData.ramp.visible) spots.push([zPos + 3.2, ROOF_Y * 0.55 + 0.9], [zPos + 4.3, ROOF_Y * 0.15 + 0.9]);
+        for (const [z, y] of spots) {
+          const coin = coins.find((c) => !c.visible);
+          if (!coin) break;
+          coin.userData.isAirCoin = false;
+          coin.position.set(LANES[lane], y, z);
+          coin.visible = true;
+        }
+      }
+    }
     return true;
   }
   // oncoming traffic closes faster than the road, so it passes everything between it and you. Fair only if
@@ -2160,18 +2196,20 @@ function createGame(idx) {
         if (slideTimer <= 0) isSliding = false;
       }
 
-      if (isJumping) {
+      // up ramps, along roofs, off the end: gravity down to whatever is underfoot
+      const floor = floorUnder(playerRoot.position.x);
+      if (isJumping || playerRoot.position.y > floor + 0.02) {
         playerRoot.position.y += velocityY * delta;
         velocityY += GRAVITY * delta;
-        mode = 'jump';
-        if (playerRoot.position.y <= 0) {
-          playerRoot.position.y = 0;
+        if (isJumping) mode = 'jump';
+        if (playerRoot.position.y <= floor && velocityY <= 0) {
+          playerRoot.position.y = floor;
           isJumping = false;
           velocityY = 0;
         }
       } else {
-        playerRoot.position.y += (0 - playerRoot.position.y) * 9 * delta;
-        if (playerRoot.position.y < 0.02) playerRoot.position.y = 0;
+        playerRoot.position.y = floor;
+        velocityY = 0;
       }
 
       const squash = mode === 'slide' && useSquashForSlide ? SLIDE_HEIGHT / STAND_HEIGHT : 1;
@@ -2232,7 +2270,10 @@ function createGame(idx) {
         itemBox.min.set(obs.position.x + lb.min.x + 0.1, obs.position.y + lb.min.y + 0.1, obs.position.z + lb.min.z + 0.1);
         itemBox.max.set(obs.position.x + lb.max.x - 0.1, obs.position.y + lb.max.y - 0.1, obs.position.z + lb.max.z - 0.1);
 
-        const clearedByJump = obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
+        // on top of a trotro (or on its way up the ramp, which leads onto the roof) its body can't hit you
+        const clearedByJump = obs.userData.vehicle === 'trotro'
+          ? playerRoot.position.y > ROOF_Y - 0.25 || (obs.userData.ramp.visible && playerRoot.position.y > 0.5)
+          : obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
         if (!clearedByJump && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
           // right move at the wrong moment (jump or slide pressed, but too early or late): stumble through it.
           // no move at all, or something you can't jump or slide (a car, a truck): that's the run over.
@@ -2340,7 +2381,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES,
+    debug: () => ({ obstacles, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x),
       thief: thief && { gap: +thiefGap.toFixed(2), lane: thief.lane, y: +thief.y.toFixed(2), clip: thief.cur && thief.cur.getClip().name, back: thiefBack }, catches, score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
