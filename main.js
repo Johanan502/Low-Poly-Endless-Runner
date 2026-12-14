@@ -939,12 +939,15 @@ function createGame(idx) {
   const camLookTarget = new THREE.Vector3(0, BASE_LOOK_Y, -5);
   camera.lookAt(camLookTarget);
 
-  scene.add(new THREE.AmbientLight(0xfff6e5, 0.9));
+  const ambient = new THREE.AmbientLight(0xfff6e5, 0.9);
+  scene.add(ambient);
   const sunLight = new THREE.DirectionalLight(0xfff1d6, 1.25);
   sunLight.position.set(7, 13, 8);
   scene.add(sunLight);
 
   const skyClouds = buildSky(scene);
+  const skyDome = scene.children.find((o) => o.isMesh && o.material.side === THREE.BackSide);
+  const skySun = scene.children.find((o) => o.isSprite && o.scale.x === 46);
   const hud = createHud(idx);
 
   /* ---------- State ---------- */
@@ -1067,7 +1070,7 @@ function createGame(idx) {
     else if (action === 'right') moveRight();
     else if (action === 'jump') jump();
     else if (action === 'slide') slide();
-    else if (action === 'throw') throwWater();
+    else if (action === 'throw') { if (inForest) shootStone(); else throwWater(); }
   }
 
   /* ---------- Body animation: clips if the model has them, bones if not ---------- */
@@ -1398,10 +1401,46 @@ function createGame(idx) {
         for (let k = trail.length - 1; k >= 0; k--) if (trail[k].t <= back) { p = trail[k]; break; }
         c.g.position.set(p.x + c.side * 0.5, p.y, c.z);
         chaserPlay(c, p.mode === 'jump' ? 'jump' : p.mode === 'slide' ? 'slide' : 'run');
+        if (forestHold) {                       // they won't follow you in: they stop at the edge of the forest and stare
+          const ez = Math.max(pieceGroup.position.z + 1.2 + i * 0.7, 1 + i * 0.7);
+          c.g.position.set(c.side * 1.4, 0, ez);
+          c.g.visible = ez < 45;
+          chaserPlay(c, 'idle');
+        }
       }
       if (c.act.run) c.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
       c.m.update(delta);
     });
+  }
+
+  // a throw or a catapult shot: the arm clip plays over the run and the projectile leaves at the release frame
+  const THROW_RATE = 1.6, RELEASE_AT = 0.49;
+  let throwT = 0, throwKind = null, releaseT = 0, release = null;
+  function startThrow(kind, fire) {
+    const a = actions[kind];
+    if (!a || !clipDriven) { fire(); return; }
+    throwKind = kind;
+    throwT = a.getClip().duration / THROW_RATE;
+    releaseT = throwT * RELEASE_AT;
+    release = fire;
+    if (activeAction === a) a.reset();
+  }
+  function updateThrow(delta) {
+    if (throwT > 0) throwT -= delta;
+    if (release && (releaseT -= delta) <= 0) { const f = release; release = null; f(); }
+  }
+  const catapult = new THREE.Group();                 // a forked stick and a rubber band
+  {
+    const wood = vMat(0x6b4226);
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.14, 6), wood);
+    catapult.add(stick);
+    [-1, 1].forEach((sd) => {
+      const prong = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.1, 6), wood);
+      prong.position.set(sd * 0.03, 0.11, 0); prong.rotation.z = -sd * 0.45; catapult.add(prong);
+    });
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.008, 0.008), vMat(0x222222));
+    band.position.y = 0.155; catapult.add(band);
+    catapult.visible = false;
   }
 
   function playAction(name) {
@@ -1456,6 +1495,20 @@ function createGame(idx) {
         const idleClip = exact('MenuIdle') || findClip(clips, ['idle', 'stand', 'breath']);
         const flyClip = exact('Fly');                       // the flight power-up's own loop
         if (flyClip) actions.fly = mixer.clipAction(flyClip);
+        for (const n of ['Throw', 'Shoot']) {             // arm moves over the run cycle; the stone or sachet leaves the hand halfway
+          const c = exact(n);
+          if (c) { const a = (actions[n.toLowerCase()] = mixer.clipAction(c)); a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; a.timeScale = THROW_RATE; }
+        }
+        if (mine) {                                       // the catapult rides in the left hand, shown in the forest
+          let hand = null;
+          res.gltf.scene.traverse((o) => { if (!hand && o.isBone && o.name === 'hand_l') hand = o; });
+          if (hand) {
+            res.gltf.scene.updateMatrixWorld(true);
+            hand.getWorldPosition(catapult.position);
+            catapult.position.y -= 0.05;
+            hand.attach(catapult);
+          }
+        }
         for (const [k, n] of [['stumble', 'Stumble'], ['crash', 'Crash']]) {
           const c = exact(n);
           if (c) { actions[k] = mixer.clipAction(c); actions[k].setLoop(THREE.LoopOnce, 1); actions[k].clampWhenFinished = true; }
@@ -2264,6 +2317,9 @@ function createGame(idx) {
     turn = null;
     distToJunction = 160;
     clearPiece();
+    endForest();
+    forestDark = 0;
+    applyForestLight();
     distToPiece = 300;
     pureWater = 0;
     showWater();
@@ -2317,7 +2373,7 @@ function createGame(idx) {
 
   /* ---------- Set pieces: a flooded street, a zipline over a gutter, rooftops ---------- */
   const ROOF_B = 3.0, RAMP_B = 6;
-  const PIECES = ['flood', 'zipline', 'roofs'];
+  const PIECES = ['flood', 'zipline', 'roofs', 'forest'];
   const pieceGroup = new THREE.Group();          // the piece's own props, moving with the road; local z 0 is where it starts
   scene.add(pieceGroup);
   let piece = null, distToPiece = 300, lastKind = null, nextKind = null, inFlood = false, zipping = false;
@@ -2452,16 +2508,18 @@ function createGame(idx) {
     if (pw) { pw.position.set(LANES[Math.floor(Math.random() * 3)], ROOF_B + 0.9, pieceGroup.position.z + piece.blocks[1].z0 - 4); pw.visible = true; }
   }
   function startPiece(kind) {
-    kind = kind || pickRandom(PIECES.filter((k) => k !== lastKind));
+    kind = kind || pickRandom(PIECES.filter((k) => k !== lastKind && (k !== 'forest' || distance > 500)));
     lastKind = kind;
     pieceGroup.position.set(0, 0, -85);
     piece = { kind, len: 0, hazards: [], blocks: [] };
     if (kind === 'flood') buildFlood();
     else if (kind === 'zipline') buildZipline();
-    else buildRoofs();
-    toast(kind === 'flood' ? 'Flooded street ahead! Surf it' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : 'Ramp ahead: up on the rooftops!');
+    else if (kind === 'roofs') buildRoofs();
+    else buildForest();
+    toast(kind === 'flood' ? 'Flooded street ahead! Surf it' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? 'Ramp ahead: up on the rooftops!' : 'The dark forest... nobody goes in there');
   }
   function clearPiece() {
+    if (piece && piece.kind === 'forest') endForest();
     pieceGroup.traverse((o) => o.geometry && o.geometry.dispose());
     pieceGroup.clear();
     piece = null;
@@ -2470,6 +2528,7 @@ function createGame(idx) {
     wake.visible = false;
   }
   function updatePiece(delta, step) {
+    updateForestLight(delta);
     if (toastT > 0 && (toastT -= delta) <= 0 && hud.msgEl) hud.msgEl.style.display = 'none';
     if (!piece) return;
     const zs = (pieceGroup.position.z += step), x = playerRoot.position.x, y = playerRoot.position.y;
@@ -2506,6 +2565,8 @@ function createGame(idx) {
         caught = false;                                       // straight into the gutter
         endGame();
       }
+    } else if (piece.kind === 'forest') {
+      updateForest(delta, step, zs);
     } else {
       for (const b of piece.blocks) {                         // the wall of a building you didn't get up onto
         if (zs + b.z0 > -0.3 && zs + b.z1 < 0.3 && y < ROOF_B - 0.3 && flightTimer <= 0 && playing) { caught = false; endGame(); }
@@ -2544,12 +2605,14 @@ function createGame(idx) {
     hud.waterEl.textContent = `💧 Pure water ×${pureWater}  (E / Enter / tap to throw)`;
   }
   function throwWater() {
-    if (!playing || pureWater <= 0 || thrown.visible) return;
+    if (!playing || pureWater <= 0 || thrown.visible || release) return;
     pureWater--;
     showWater();
-    thrown.position.set(playerRoot.position.x, playerRoot.position.y + 1.6, 0.3);
-    thrownV.set(0, 3.5, 11);
-    thrown.visible = true;
+    startThrow('throw', () => {
+      thrown.position.set(playerRoot.position.x, playerRoot.position.y + 1.6, 0.3);
+      thrownV.set(0, 3.5, 11);
+      thrown.visible = true;
+    });
   }
   function updatePureWater(delta, step) {
     for (const p of pureWaters) {
@@ -2586,6 +2649,308 @@ function createGame(idx) {
       splash.material.opacity -= 1.6 * delta;
       if (splash.material.opacity <= 0) { splash.visible = false; splash.material.opacity = 0.7; }
     }
+  }
+
+  /* ---------- The dark forest: the boys stop at its edge, mmoatia come at you, and the Sasabonsam waits ----------
+     Mmoatia and the Sasabonsam are from Akan folklore: the mmoatia small forest folk with backward feet,
+     the Sasabonsam a long-legged thing that hangs from the trees and hooks people with its feet. */
+  const FOREST_BOSS_AT = 200, BOSS_HP = 12, RELOAD = 0.55;
+  let reloadT = 0;
+  let inForest = false, forestHold = false, forestDark = 0, hurtTimer = 0, mmTimer = 0;
+  const DAY = new THREE.Color(0xd6ecf9), NIGHT = new THREE.Color(0x0b1a12), WHITE = new THREE.Color(0xffffff), DOME_NIGHT = new THREE.Color(0x1d2b22);
+  const AMB_DAY = new THREE.Color(0xfff6e5), AMB_NIGHT = new THREE.Color(0x7fa58a);
+  function updateForestLight(delta) {
+    const target = inForest ? 1 : 0;
+    if (forestDark === target) return;
+    forestDark = THREE.MathUtils.clamp(forestDark + Math.sign(target - forestDark) * delta * 0.8, 0, 1);
+    applyForestLight();
+  }
+  function applyForestLight() {
+    const k = forestDark;
+    scene.fog.color.copy(DAY).lerp(NIGHT, k);
+    scene.background.copy(scene.fog.color);
+    scene.fog.near = 30 - 22 * k;
+    scene.fog.far = 90 - 42 * k;
+    ambient.intensity = 0.9 - 0.5 * k;
+    ambient.color.copy(AMB_DAY).lerp(AMB_NIGHT, k);
+    sunLight.intensity = 1.25 - 1.0 * k;
+    if (skyDome) skyDome.material.color.copy(WHITE).lerp(DOME_NIGHT, k);
+    if (skySun) skySun.material.opacity = 1 - k;
+    skyClouds.forEach((c) => (c.material.opacity = 0.78 * (1 - k * 0.9)));
+  }
+
+  // trees: instanced, so a whole forest is three draw calls; they ride the treadmill and wrap like the road
+  const TREE_N = 90;
+  const trunkMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.34, 3.6, 7), vMat(0x2e1f14), TREE_N);
+  const crownA = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), vMat(0x1c3a1f, { flatShading: true }), TREE_N);
+  const crownB = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), vMat(0x26502a, { flatShading: true }), TREE_N);
+  [trunkMesh, crownA, crownB].forEach((m) => { m.frustumCulled = false; m.visible = false; scene.add(m); });
+  const trees = Array.from({ length: TREE_N }, () => ({ on: false, x: 0, z: 0, s: 1, r: 0 }));
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+  let nextTreeZ = 0;
+  function writeTrees() {
+    trees.forEach((t, i) => {
+      const k = t.on ? t.s : 0;
+      _q.setFromAxisAngle(_up, t.r);
+      trunkMesh.setMatrixAt(i, _m.compose(_p.set(t.x, 1.8 * k, t.z), _q, _s.set(k, k, k)));
+      crownA.setMatrixAt(i, _m.compose(_p.set(t.x, 4.3 * k, t.z), _q, _s.set(2.3 * k, 1.9 * k, 2.3 * k)));
+      crownB.setMatrixAt(i, _m.compose(_p.set(t.x + 0.7 * k, 5.6 * k, t.z - 0.4), _q, _s.set(1.6 * k, 1.4 * k, 1.6 * k)));
+    });
+    [trunkMesh, crownA, crownB].forEach((m) => (m.instanceMatrix.needsUpdate = true));
+  }
+  function plantTree(x, z) {
+    const t = trees.find((k) => !k.on);
+    if (!t) return;
+    Object.assign(t, { on: true, x, z, s: 0.9 + Math.random() * 0.7, r: Math.random() * 6 });
+  }
+
+  // mmoatia: knee-high, big head, glowing eyes, feet on backwards
+  const mmoatia = [];
+  const mmSkin = vMat(0x5a3a22), mmEye = new THREE.MeshBasicMaterial({ color: 0xffe14d });
+  for (let i = 0; i < 6; i++) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.26, 10, 8), mmSkin);
+    body.scale.set(1, 1.3, 0.9); body.position.y = 0.55; g.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 10, 8), mmSkin);
+    head.position.y = 0.98; g.add(head);
+    [-1, 1].forEach((sd) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 5), mmEye);
+      eye.position.set(sd * 0.1, 1.02, 0.22); g.add(eye);
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.3, 5), mmSkin);
+      ear.position.set(sd * 0.28, 1.12, 0); ear.rotation.z = -sd * 1.1; g.add(ear);
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.5, 5), mmSkin);
+      arm.position.set(sd * 0.28, 0.5, 0); arm.rotation.z = sd * 0.5; g.add(arm);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.35, 5), mmSkin);
+      leg.position.set(sd * 0.11, 0.18, 0); g.add(leg);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.22), mmSkin);
+      foot.position.set(sd * 0.11, 0.03, -0.08); g.add(foot);     // toes point back, away from where it runs
+    });
+    g.visible = false;
+    scene.add(g);
+    mmoatia.push({ g, on: false, lane: 1, t: 0 });
+  }
+  // stones from the catapult, and a puff when something is hit
+  const stones = Array.from({ length: 5 }, () => {
+    const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.13, 0), vMat(0x8d8d8d));
+    m.visible = false;
+    scene.add(m);
+    return { m, v: new THREE.Vector3() };
+  });
+  const puff = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 8), new THREE.MeshBasicMaterial({ color: 0x6b4a7a, transparent: true, opacity: 0.7 }));
+  puff.visible = false;
+  scene.add(puff);
+  function poof(at) {
+    puff.position.copy(at);
+    puff.scale.setScalar(0.4);
+    puff.material.opacity = 0.7;
+    puff.visible = true;
+  }
+
+  // the Sasabonsam: hangs from the canopy ahead of you, its legs long enough to reach the road
+  const boss = { g: new THREE.Group(), hp: 0, state: 'off', t: 0, legs: [], atk: null, flash: 0 };
+  {
+    const skin = vMat(0x3b4a3a, { roughness: 0.9 }), dark = vMat(0x1b1f1b), iron = vMat(0x9aa0a6, { metalness: 0.8, roughness: 0.3 });
+    boss.skin = skin;
+    const torso = new THREE.Mesh(new THREE.SphereGeometry(0.7, 12, 10), skin);
+    torso.scale.set(1, 1.5, 0.8); boss.g.add(torso);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 10), skin);
+    head.position.y = 1.35; boss.g.add(head);
+    [-1, 1].forEach((sd) => {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a1a }));
+      eye.position.set(sd * 0.18, 1.45, 0.42); boss.g.add(eye);
+      const wing = new THREE.Mesh(new THREE.ConeGeometry(1.3, 2.6, 3), dark);    // ragged bat wings
+      wing.position.set(sd * 1.5, 0.6, -0.2); wing.rotation.set(0, 0, sd * 1.9); wing.scale.z = 0.15; boss.g.add(wing);
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 6, 6), skin);   // arms up into the trees
+      arm.position.set(sd * 0.75, 3.4, 0); arm.rotation.z = -sd * 0.18; boss.g.add(arm);
+      const hip = new THREE.Group();
+      hip.position.set(sd * 0.4, -0.9, 0);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, 1, 6), skin);
+      leg.position.y = -0.5; hip.add(leg);
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.05, 6, 10, Math.PI * 1.3), iron);
+      hook.position.y = -1; hook.rotation.y = Math.PI / 2; hip.add(hook);
+      boss.g.add(hip);
+      boss.legs.push({ hip, leg, hook });
+    });
+    for (let i = 0; i < 6; i++) {                                   // iron teeth
+      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.14, 4), iron);
+      tooth.position.set(-0.15 + i * 0.06, 1.18, 0.43); tooth.rotation.x = Math.PI; boss.g.add(tooth);
+    }
+    boss.ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.85, 24), new THREE.MeshBasicMaterial({ color: 0xff2a1a, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+    boss.ring.rotation.x = -Math.PI / 2;
+    boss.ring.visible = false;
+    scene.add(boss.ring);
+    boss.g.visible = false;
+    scene.add(boss.g);
+  }
+  const _a = new THREE.Vector3(), _b = new THREE.Vector3();
+  function aimLeg(L, target, len) {                    // stretch a leg from its hip to a world point (or let it hang)
+    L.hip.getWorldPosition(_a);
+    const d = _b.copy(target).sub(_a), n = len || d.length();
+    L.hip.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), d.normalize());
+    L.leg.scale.y = n; L.leg.position.y = -n / 2; L.hook.position.y = -n;
+  }
+
+  function buildForest() {
+    piece.len = 99999;                                  // set for real once the Sasabonsam is driven off
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(5.4, 0.4, 6, 18, Math.PI), vMat(0x2e1f14));
+    arch.position.set(0, 0, 0.5);
+    pieceGroup.add(arch);
+    for (let i = 0; i < 7; i++) {                       // vines hanging off it
+      const x = -4.2 + i * 1.4, len = 0.6 + Math.random() * 0.9;
+      const v = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, len, 4), vMat(0x26502a));
+      v.position.set(x, Math.sqrt(5.4 * 5.4 - x * x) - len / 2, 0.5);
+      pieceGroup.add(v);
+    }
+    nextTreeZ = pieceGroup.position.z + 4;
+    mmTimer = 1.5;
+    boss.state = 'off';
+  }
+  function updateForest(delta, step, zs) {
+    const exitZ = zs - piece.len;
+    inForest = zs > 0 && exitZ < 0;
+    catapult.visible = inForest;
+    if (zs > 0 && !forestHold && exitZ < 0) {           // the camera faces ahead, so their shout goes on the HUD
+      forestHold = true;
+      heatTimer = 0;
+      toast('Behind you: "Ei! He has entered the forest!" "We no dey go there oo!"');
+      setTimeout(() => inForest && toast('You found a catapult! E / Enter / tap to shoot'), 2800);
+    }
+    if (forestHold && exitZ > 0) {                      // out the other side: the boys pick up the chase again, from far back
+      forestHold = false;
+      chasers.forEach((c) => (c.z = CHASE_FAR + 4));
+      toast('You made it out of the forest!');
+    }
+    // the houses give way to trees
+    for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) {
+      const wz = a.parent.position.z + a.position.z;
+      a.visible = !(wz < zs + 6 && wz > exitZ - 6);
+    }
+    trees.forEach((t) => { if (t.on && (t.z += step) > 16) t.on = false; });
+    nextTreeZ += step;
+    while (nextTreeZ > -95 && nextTreeZ > exitZ) {
+      [-1, 1].forEach((sd) => { plantTree(sd * (6.6 + Math.random() * 2.5), nextTreeZ - Math.random() * 2); if (Math.random() < 0.8) plantTree(sd * (11 + Math.random() * 7), nextTreeZ - Math.random() * 3); });
+      nextTreeZ -= 4 + Math.random() * 1.5;
+    }
+    trunkMesh.visible = crownA.visible = crownB.visible = true;
+    writeTrees();
+    if (hurtTimer > 0) hurtTimer -= delta;
+
+    // mmoatia come at you through the first stretch
+    if (zs > 15 && zs < FOREST_BOSS_AT - 10 && (mmTimer -= delta) <= 0) {
+      const m = mmoatia.find((k) => !k.on);
+      if (m) { m.on = true; m.lane = Math.floor(Math.random() * 3); m.t = 0; m.g.position.set(LANES[m.lane], 0, -55); m.g.visible = true; }
+      mmTimer = 0.9 + Math.random() * 1.1 - Math.min(0.4, currentTierIndex * 0.1);
+    }
+    for (const m of mmoatia) {
+      if (!m.on) continue;
+      m.t += delta;
+      m.g.position.z += step + 5 * delta;               // running at you
+      m.g.position.y = Math.abs(Math.sin(m.t * 11)) * 0.22;
+      m.g.rotation.z = Math.sin(m.t * 11) * 0.15;
+      if (Math.abs(m.g.position.z) < 0.6 && Math.abs(playerRoot.position.x - m.g.position.x) < 0.8 && playerRoot.position.y < 0.9) { m.on = false; m.g.visible = false; poof(m.g.position); forestHurt(); }
+      else if (m.g.position.z > 10) { m.on = false; m.g.visible = false; }
+    }
+
+    // the Sasabonsam
+    if (boss.state === 'off' && zs > FOREST_BOSS_AT) {
+      boss.state = 'descend'; boss.t = 0; boss.hp = BOSS_HP; boss.g.visible = true; boss.atk = null;
+      toast('Sasabonsam! Shoot it, and keep out from under its feet!');
+    }
+    if (boss.state !== 'off') updateBoss(delta);
+  }
+  function updateBoss(delta) {
+    boss.t += delta;
+    const sway = Math.sin(boss.t * 0.9) * 1.6;
+    if (boss.state === 'descend') {
+      boss.g.position.set(sway, 16 - 10 * Math.min(1, boss.t / 1.6), -15);
+      if (boss.t > 1.6) { boss.state = 'fight'; boss.next = 1.2; }
+    } else if (boss.state === 'fight') {
+      boss.g.position.set(sway, 6 + Math.sin(boss.t * 2.3) * 0.25, -15);
+      if (!boss.atk && (boss.next -= delta) <= 0) {
+        boss.atk = { lane: currentLane, t: 0, leg: boss.legs[Math.random() < 0.5 ? 0 : 1], hit: false };
+      }
+    } else if (boss.state === 'flee') {
+      boss.g.position.y += 9 * delta;
+      boss.g.position.z -= 6 * delta;
+      if (boss.g.position.y > 24) { boss.state = 'done'; boss.g.visible = false; }
+    }
+    boss.g.updateMatrixWorld(true);
+    const a = boss.atk;
+    boss.legs.forEach((L) => { if (!a || L !== a.leg) aimLeg(L, _p.set(L.hip.getWorldPosition(_p).x + Math.sin(boss.t * 2 + L.hip.position.x) * 0.3, 0.9, -14.5), 0); });
+    if (a) {
+      a.t += delta;
+      const tx = LANES[a.lane], ground = new THREE.Vector3(tx, 0.25, -0.4);
+      boss.ring.visible = a.t < 1.25;
+      boss.ring.position.set(tx, 0.05, -0.4);
+      boss.ring.material.opacity = 0.4 + 0.4 * Math.abs(Math.sin(a.t * 14));
+      if (a.t < 0.9) aimLeg(a.leg, new THREE.Vector3(tx, 4.5, -7));                       // raised, about to strike
+      else if (a.t < 1.25) aimLeg(a.leg, new THREE.Vector3(tx, 4.5, -7).lerp(ground, (a.t - 0.9) / 0.35));
+      else if (a.t < 1.6) {
+        aimLeg(a.leg, ground);                                                           // hooked into the road
+        if (!a.hit && Math.abs(playerRoot.position.x - tx) < 1.0 && playerRoot.position.y < 1.6) { a.hit = true; forestHurt(); }
+      } else { boss.atk = null; boss.next = 1.1 + Math.random() * 0.8 - Math.min(0.5, currentTierIndex * 0.12); }
+    } else boss.ring.visible = false;
+    if (boss.flash > 0) { boss.flash -= delta; boss.skin.emissive.setHex(boss.flash > 0 ? 0x661111 : 0x000000); }
+  }
+  function forestHurt() {
+    if (boostTimer > 0 || flightTimer > 0 || graceTimer > 0 || !playing) return;
+    if (hurtTimer > 0) { caught = false; endGame(); return; }   // twice in a row: the forest has you
+    hurtTimer = 6;
+    stumbleTimer = 0.8;
+    runSpeed *= 0.7;
+    toast('Ouch! Once more and you are done');
+  }
+  function shootStone() {
+    if (!playing || reloadT > 0 || release) return;    // the band needs pulling back between shots
+    reloadT = RELOAD;
+    startThrow('shoot', () => {
+      const st = stones.find((k) => !k.m.visible);
+      if (!st || !playing) return;
+      st.m.position.set(playerRoot.position.x, playerRoot.position.y + 1.4, -0.4);
+      if (boss.state === 'fight') st.v.copy(boss.g.position).sub(st.m.position).normalize().multiplyScalar(40);   // the catapult goes for the big one
+      else st.v.set(0, 0.6, -40);
+      st.m.visible = true;
+    });
+  }
+  function updateStones(delta) {
+    if (reloadT > 0) reloadT -= delta;
+    for (const st of stones) {
+      if (!st.m.visible) continue;
+      st.m.position.addScaledVector(st.v, delta);
+      st.m.rotation.x += 15 * delta;
+      const p = st.m.position;
+      const m = mmoatia.find((k) => k.on && Math.abs(k.g.position.x - p.x) < 0.7 && Math.abs(k.g.position.z - p.z) < 1.3);
+      if (m) {
+        m.on = false; m.g.visible = false; poof(m.g.position.clone().setY(0.8)); st.m.visible = false;
+        score += 25;
+        continue;
+      }
+      if (boss.state === 'fight' && p.distanceTo(boss.g.position) < 1.3) {
+        st.m.visible = false; boss.flash = 0.15; score += 25;
+        if (--boss.hp <= 0) {
+          boss.state = 'flee'; boss.atk = null; boss.ring.visible = false;
+          score += 500;
+          toast('The Sasabonsam flees! +500');
+          piece.len = pieceGroup.position.z + 45;          // the way out is just ahead
+        } else toast(`Hit! ${boss.hp} more`);
+        continue;
+      }
+      if (p.z < -70 || p.y > 30) st.m.visible = false;
+    }
+    if (puff.visible) {
+      puff.scale.multiplyScalar(1 + 5 * delta);
+      if ((puff.material.opacity -= 1.8 * delta) <= 0) puff.visible = false;
+    }
+  }
+  function endForest() {
+    catapult.visible = false; throwT = 0; release = null;
+    inForest = false; forestHold = false; hurtTimer = 0;
+    for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) a.visible = true;
+    trees.forEach((t) => (t.on = false));
+    trunkMesh.visible = crownA.visible = crownB.visible = false;
+    mmoatia.forEach((m) => { m.on = false; m.g.visible = false; });
+    stones.forEach((st) => (st.m.visible = false));
+    boss.state = 'off'; boss.g.visible = false; boss.ring.visible = false; boss.atk = null;
   }
 
   /* ---------- Per-frame update ---------- */
@@ -2727,6 +3092,8 @@ function createGame(idx) {
     }
 
     if (stumbleTimer > 0 && mode === 'run' && actions.stumble) mode = 'stumble';
+    updateThrow(delta);
+    if (throwT > 0 && mode === 'run') mode = throwKind;
     trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode });
     while (trail.length && trail[0].t < runTime - 3) trail.shift();
     if (clipDriven) {
@@ -2749,6 +3116,7 @@ function createGame(idx) {
     updatePiece(delta, step);
     if (!playing) return;
     updatePureWater(delta, step);
+    updateStones(delta);
 
     // --- camera follows height a little ---
     const flightLift = playerRoot.position.y * 0.65;
@@ -2898,7 +3266,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
