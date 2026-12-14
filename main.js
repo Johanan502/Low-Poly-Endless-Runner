@@ -1687,7 +1687,23 @@ function createGame(idx) {
      swings round the corner, then everything snaps back to the straight treadmill with the chunks moved to
      where the arm showed them: the new street is the one you were looking down. */
   const TURN_TIME = 0.42, TURN_EARLY = 6, WALL_AT = 6.5, ARM_OFFSET = CHUNK_LENGTH / 2;
-  let junction = null, turn = null, distToJunction = 160;
+  let junction = null, turn = null, distToJunction = 160, nextJType = null;
+  // T: left or right; L: one way only (read the sign); X: crossroads, straight on is fine too
+  function junctionSign(type, open) {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 160;
+    const x = c.getContext('2d');
+    x.fillStyle = '#1f5fa8'; x.fillRect(0, 0, 256, 160);
+    x.strokeStyle = '#ffffff'; x.lineWidth = 8; x.strokeRect(8, 8, 240, 144);
+    x.fillStyle = '#ffffff'; x.font = 'bold 96px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(type === 'T' ? '\u2190 \u2192' : type === 'X' ? '\u2190\u2191\u2192' : open > 0 ? '\u2190' : '\u2192', 128, 84);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const g = new THREE.Group();
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.06), new THREE.MeshBasicMaterial({ map: t }));
+    board.position.y = 2.6; g.add(board);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.1, 6), vMat(0x9aa0a6, { metalness: 0.6 }));
+    post.position.y = 1.05; g.add(post);
+    return g;
+  }
   const _v = new THREE.Vector3();
   function cloneChunk(chunk) {
     const ud = chunk.userData;
@@ -1707,7 +1723,7 @@ function createGame(idx) {
       if (local > -CHUNK_LENGTH) {              // the first stretch meets the main street: open its near side
         const near = arm.userData.near;
         c.children.forEach((o) => {
-          if (o.userData.side === near && o.position.z > 2.5) o.visible = false;   // houses and stalls across the street
+          if ((o.userData.side === near || (junction.type === 'X' && o.userData.side === -near)) && o.position.z > 2.5) o.visible = false;   // houses and stalls across the street (both sides at a crossroads)
         });
         const gutter = c.children[near < 0 ? 2 : 3];   // the near curb and verge stop at the main street's edge
         gutter.scale.z = 0.7; gutter.position.z = -2.1;
@@ -1719,8 +1735,16 @@ function createGame(idx) {
   }
   function spawnJunction() {
     const J = roadPool.reduce((a, b) => (b.position.z < a.position.z ? b : a));
-    const hidden = J.children.filter((o) => o !== J.userData.roadMesh && o !== J.userData.potholesGroup && o.visible);
+    const type = nextJType || (Math.random() < 0.4 ? 'T' : Math.random() < 0.5 ? 'L' : 'X');
+    nextJType = null;
+    const open = Math.random() < 0.5 ? 1 : -1;           // an L's open way: +1 left, -1 right (an arm of sign s runs off to x < 0 when s > 0)
+    const sideOf = (o) => o.userData.side ?? Math.sign(Math.round(o.position.x));
+    // an L keeps its houses on the closed side: that's the corner
+    const hidden = J.children.filter((o) => o !== J.userData.roadMesh && o !== J.userData.potholesGroup && o.visible && !(type === 'L' && sideOf(o) === open));
     hidden.forEach((o) => (o.visible = false));
+    const sign = junctionSign(type, open);
+    sign.position.set(4.9, 0, 26);                      // on the right kerb, 26 m before the corner
+    J.add(sign);
     // near side of each arm: the side facing back down the main street
     const arms = [1, -1].map((sgn) => {
       const arm = new THREE.Group();
@@ -1729,11 +1753,12 @@ function createGame(idx) {
       scene.add(arm);
       return arm;
     });
-    junction = { J, hidden, arms, clones: new Map() };
+    junction = { J, hidden, arms, clones: new Map(), type, open, sign };
   }
   function clearJunction() {
     if (!junction) return;
     junction.hidden.forEach((o) => (o.visible = true));
+    junction.J.remove(junction.sign);
     junction.arms.forEach((a) => scene.remove(a));
     roadPool.forEach((c) => { c.visible = true; c.position.x = 0; });
     junction = null;
@@ -1751,6 +1776,7 @@ function createGame(idx) {
   function tryTurn(sgn) {
     if (!junction || turn || !playing) return false;
     if (junction.J.position.z < -TURN_EARLY) return false;          // not at the corner yet: a normal lane change
+    if (junction.type === 'L' && sgn !== junction.open) return false; // that way is the corner's wall: a lane change (or the side)
     startTurn(sgn);
     return true;
   }
@@ -1758,13 +1784,18 @@ function createGame(idx) {
   function updateJunction() {
     const zj = junction.J.position.z;
     placeArms();
-    roadPool.forEach((c) => (c.visible = c === junction.J || c.position.z > zj));
-    // nothing beyond the corner: it would be inside the houses
-    for (const o of obstacles) if (o.visible && o.position.z + o.userData.localBox.min.z < zj + 5) o.visible = false;
-    for (const c of coins) if (c.visible && !c.userData.isAirCoin && c.position.z < zj + 5) c.visible = false;
-    for (const p of powerUps) if (p.visible && p.position.z < zj + 5) p.visible = false;
-    for (const h of hawkers) if (h.state !== 'off' && h.g.position.z < zj + 5) { h.state = 'off'; h.g.visible = false; }
-    if (zj > 0.5 && (flightTimer > 0 || boostTimer > 0)) startTurn(Math.random() < 0.5 ? 1 : -1);   // powered up: it turns for you
+    const X = junction.type === 'X';
+    roadPool.forEach((c) => (c.visible = X || c === junction.J || c.position.z > zj));
+    // nothing beyond the corner: it would be inside the houses (at a crossroads, just keep the crossing clear)
+    const inside = (z) => z < zj + 5 && (!X || z > zj - 12);
+    for (const o of obstacles) if (o.visible && inside(o.position.z + o.userData.localBox.min.z)) o.visible = false;
+    for (const c of coins) if (c.visible && !c.userData.isAirCoin && inside(c.position.z)) c.visible = false;
+    for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
+    for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
+    if (X && zj > WALL_AT) {                                         // straight over the crossroads
+      clearJunction();
+      distToJunction = 220 + Math.random() * 200;
+    } else if (zj > 0.5 && !X && (flightTimer > 0 || boostTimer > 0)) startTurn(junction.type === 'L' ? junction.open : Math.random() < 0.5 ? 1 : -1);   // powered up: it turns for you
     else if (zj > WALL_AT) { caught = false; endGame(); }           // ran straight into the houses
   }
   // per frame while swinging round the corner: the world is held, only the run carries on, along the new street
@@ -3379,7 +3410,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type) => { distToJunction = d; nextJType = type || null; }, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';

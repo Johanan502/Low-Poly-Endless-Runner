@@ -36,7 +36,12 @@ On a phone, swipe.
   | Cars and trucks | Always a crash |
 
 - **The chasers.** Two boys run behind you. A stumble brings them right up to you; stumble again within 7 s and they catch you.
-- **Junctions.** Every few hundred metres the street ends in a T. Swipe left or right as you reach the corner to take that street; a swipe well before the corner is still a lane change. Run straight on and you hit the houses. With boost or flight on, you take the corner on your own.
+- **Junctions.** Every few hundred metres you reach a junction, with a blue sign before it showing the open ways:
+  - **T**: swipe left or right as you reach the corner. Run straight on and you hit the houses.
+  - **L corner**: only one way is open. Swipe the other way and you just change lanes (or hit the side), then the wall.
+  - **Crossroads**: turn left, turn right, or keep running straight on.
+
+  A swipe well before the corner is still a lane change. With boost or flight on, you take the corner on your own (straight on at a crossroads).
 - **Hawkers.** A hawker waits at the roadside with a pan of goods on her head, then steps into your lane calling out her wares. Swipe round her: running or jumping into her is a stumble, and swiping into her from the side is too.
 - **Traffic.** Parked trotros block lanes, and a trotro is too tall to jump: get onto the roofs by a ramp, then hop from roof to roof. Oncoming trotros and okadas drive at you: change lanes to dodge them. The jump (about 1.3 m) clears barriers, bins and tyres, not vehicles.
 - **Side of the street.** Swipe again while you're already in the edge lane and you hit the side: a stumble.
