@@ -35,6 +35,7 @@ On a phone, swipe.
   | Cars and trucks | Always a crash |
 
 - **The chasers.** Two boys run behind you. A stumble brings them right up to you; stumble again within 7 s and they catch you.
+- **Junctions.** Every few hundred metres the street ends in a T. Swipe left or right as you reach the corner to take that street; a swipe well before the corner is still a lane change. Run straight on and you hit the houses. With boost or flight on, you take the corner on your own.
 - **Hawkers.** A hawker waits at the roadside with a pan of goods on her head, then steps into your lane calling out her wares. Swipe round her: running or jumping into her is a stumble, and swiping into her from the side is too.
 - **Traffic.** Parked trotros block lanes, and a trotro is too tall to jump: get onto the roofs by a ramp, then hop from roof to roof. Oncoming trotros and okadas drive at you: you can jump an okada, but not a trotro.
 - **Power-ups.** Magnet, boost and flight (flown superhero style, fists out front).

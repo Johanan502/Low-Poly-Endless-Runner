@@ -1006,8 +1006,8 @@ function createGame(idx) {
     if (laneBlocked(lane)) stumble();
     else currentLane = lane;
   }
-  function moveLeft() { shift(currentLane - 1); }
-  function moveRight() { shift(currentLane + 1); }
+  function moveLeft() { if (turn) return; if (!tryTurn(1)) shift(currentLane - 1); }
+  function moveRight() { if (turn) return; if (!tryTurn(-1)) shift(currentLane + 1); }
   function stumble() {
     if (boostTimer > 0 || flightTimer > 0 || graceTimer > 0 || stumbleTimer > 0) return;
     if (heatTimer > 0) { caught = true; endGame(); return; }
@@ -1544,6 +1544,140 @@ function createGame(idx) {
     applyRoadStyleToChunk(chunkGroup, nextChunkSequenceIndex++);
     scene.add(chunkGroup);
     roadPool.push(chunkGroup);
+  }
+
+  /* ---------- Junctions: the street ends in a T and you swipe left or right to turn ----------
+     The far chunk J becomes the junction square. Each chunk that loops round beyond it is drawn twice more,
+     as the left and right arms of the cross street (clones, so the same houses). At the turn the camera
+     swings round the corner, then everything snaps back to the straight treadmill with the chunks moved to
+     where the arm showed them: the new street is the one you were looking down. */
+  const TURN_TIME = 0.42, TURN_EARLY = 6, WALL_AT = 6.5, ARM_OFFSET = CHUNK_LENGTH / 2;
+  let junction = null, turn = null, distToJunction = 160;
+  const _v = new THREE.Vector3();
+  function cloneChunk(chunk) {
+    const ud = chunk.userData;
+    chunk.userData = {};                        // its userData holds meshes, which clone() would serialise
+    const c = chunk.clone();
+    chunk.userData = ud;
+    c.traverse((o) => (o.visible = true));
+    return c;
+  }
+  function armSlot(chunk) {                     // (re)draw a chunk beyond the junction into both arms
+    const local = chunk.position.z - junction.J.position.z + ARM_OFFSET;
+    const old = junction.clones.get(chunk);
+    if (old) junction.arms.forEach((arm, a) => arm.remove(old[a]));
+    const pair = junction.arms.map((arm) => {
+      const c = cloneChunk(chunk);
+      c.position.set(0, -0.012, local);
+      if (local > -CHUNK_LENGTH) {              // the first stretch meets the main street: open its near side
+        const near = arm.userData.near;
+        c.children.forEach((o) => {
+          if (o.userData.side === near && o.position.z > 2.5) o.visible = false;   // houses and stalls across the street
+        });
+        const gutter = c.children[near < 0 ? 2 : 3];   // the near curb and verge stop at the main street's edge
+        gutter.scale.z = 0.7; gutter.position.z = -2.1;
+      }
+      arm.add(c);
+      return c;
+    });
+    junction.clones.set(chunk, pair);
+  }
+  function spawnJunction() {
+    const J = roadPool.reduce((a, b) => (b.position.z < a.position.z ? b : a));
+    const hidden = J.children.filter((o) => o !== J.userData.roadMesh && o !== J.userData.potholesGroup && o.visible);
+    hidden.forEach((o) => (o.visible = false));
+    // near side of each arm: the side facing back down the main street
+    const arms = [1, -1].map((sgn) => {
+      const arm = new THREE.Group();
+      arm.rotation.y = sgn * Math.PI / 2;
+      arm.userData = { sgn, near: -sgn };
+      scene.add(arm);
+      return arm;
+    });
+    junction = { J, hidden, arms, clones: new Map() };
+  }
+  function clearJunction() {
+    if (!junction) return;
+    junction.hidden.forEach((o) => (o.visible = true));
+    junction.arms.forEach((a) => scene.remove(a));
+    roadPool.forEach((c) => { c.visible = true; c.position.x = 0; });
+    junction = null;
+  }
+  function placeArms(shiftX = 0) {
+    junction.arms.forEach((a) => { a.position.set(shiftX, 0, junction.J.position.z); a.updateMatrixWorld(true); });
+  }
+  function startTurn(sgn) {
+    turn = { sgn, t: 0, shift: 0, arm: junction.arms.find((a) => a.userData.sgn === sgn) };
+    // lateral place in the new street: how far the junction's centre was from you, held to the lanes
+    turn.xTarget = THREE.MathUtils.clamp(sgn * junction.J.position.z, LANES[0], LANES[2]);
+    turn.zTarget = junction.J.position.z - sgn * turn.xTarget;      // where to stand (world z) to be at xTarget
+    lastMoveAt = runTime;
+  }
+  function tryTurn(sgn) {
+    if (!junction || turn || !playing) return false;
+    if (junction.J.position.z < -TURN_EARLY) return false;          // not at the corner yet: a normal lane change
+    startTurn(sgn);
+    return true;
+  }
+  // per frame while a junction is on the road (not turning)
+  function updateJunction() {
+    const zj = junction.J.position.z;
+    placeArms();
+    roadPool.forEach((c) => (c.visible = c === junction.J || c.position.z > zj));
+    // nothing beyond the corner: it would be inside the houses
+    for (const o of obstacles) if (o.visible && o.position.z + o.userData.localBox.min.z < zj + 5) o.visible = false;
+    for (const c of coins) if (c.visible && !c.userData.isAirCoin && c.position.z < zj + 5) c.visible = false;
+    for (const p of powerUps) if (p.visible && p.position.z < zj + 5) p.visible = false;
+    for (const h of hawkers) if (h.state !== 'off' && h.g.position.z < zj + 5) { h.state = 'off'; h.g.visible = false; }
+    if (zj > 0.5 && (flightTimer > 0 || boostTimer > 0)) startTurn(Math.random() < 0.5 ? 1 : -1);   // powered up: it turns for you
+    else if (zj > WALL_AT) { caught = false; endGame(); }           // ran straight into the houses
+  }
+  // per frame while swinging round the corner: the world is held, only the run carries on, along the new street
+  function updateTurn(delta, step) {
+    turn.t += delta;
+    const u = Math.min(1, turn.t / TURN_TIME), e = u * u * (3 - 2 * u), phi = turn.sgn * e * Math.PI / 2;
+    turn.shift += turn.sgn * step;
+    roadPool.forEach((c) => (c.position.x = turn.shift));
+    placeArms(turn.shift);
+    playerRoot.position.z += (turn.zTarget - playerRoot.position.z) * Math.min(1, 10 * delta);
+    playerRoot.rotation.y = phi;
+    // camera: from behind you on the old street to behind you on the new one, swinging round you
+    const pl = turn.arm.worldToLocal(_v.copy(playerRoot.position)).clone();
+    const pivot = turn.arm.localToWorld(new THREE.Vector3(0, 0, pl.z)).multiplyScalar(e);
+    pivot.y = 0;
+    const flightLift = playerRoot.position.y * 0.65;
+    camera.position.set(0, BASE_CAM_Y + flightLift, 8).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi).add(pivot);
+    camLookTarget.set(0, BASE_LOOK_Y + flightLift * 0.85, -5).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi).add(pivot);
+    camera.lookAt(camLookTarget);
+    chasers.forEach((c) => {                    // the boys come round the corner behind you
+      _v.subVectors(c.g.position, playerRoot.position).setY(0).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi);
+      c.g.position.set(playerRoot.position.x + _v.x, c.g.position.y, playerRoot.position.z + _v.z);
+      c.g.rotation.y = phi;
+    });
+    if (u >= 1) finishTurn(pl);
+  }
+  function finishTurn(pl) {
+    const zj = junction.J.position.z;
+    // every chunk goes where the arm drew it, measured from you: the street ahead is now straight on
+    roadPool.forEach((c) => c.position.set(0, 0, c.position.z - zj + ARM_OFFSET - pl.z));
+    clearJunction();
+    turn = null;
+    playerRoot.position.set(pl.x, playerRoot.position.y, 0);
+    playerRoot.rotation.y = 0;
+    currentLane = LANES.reduce((best, x, i) => (Math.abs(x - pl.x) < Math.abs(LANES[best] - pl.x) ? i : best), 0);
+    chasers.forEach((c) => (c.g.rotation.y = 0));
+    trail.length = 0;
+    camera.position.set(0, camera.position.y, 8);
+    camLookTarget.set(0, camLookTarget.y, -5);
+    camera.lookAt(camLookTarget);
+    // a fresh street: clear what was left of the old one and line up the next waves
+    obstacles.forEach((o) => { o.visible = false; stumbledOn.delete(o); });
+    coins.forEach((c) => { if (!c.userData.isAirCoin) c.visible = false; });
+    powerUps.forEach((p) => (p.visible = false));
+    hawkers.forEach((h) => { h.state = 'off'; h.g.visible = false; });
+    spawnWave(-40);
+    distToNextWave = 21 + runSpeed * 0.55;
+    distToJunction = 220 + Math.random() * 200;
   }
 
   // Houses: stretched along the road to fill each slot, never the same house twice in a row
@@ -2096,6 +2230,10 @@ function createGame(idx) {
     updatePowerUpUI();
     hud.bannerEl.style.display = 'none';
 
+    clearJunction();
+    turn = null;
+    distToJunction = 160;
+    playerRoot.rotation.y = 0;
     nextChunkSequenceIndex = 0;
     roadPool.forEach((chunk, i) => {
       chunk.position.set(0, 0, 6 - i * CHUNK_LENGTH);
@@ -2199,6 +2337,8 @@ function createGame(idx) {
     }
 
     // --- wave spawner: spacing grows with speed so it stays fair ---
+    distToJunction -= step;
+    if (distToJunction <= 0 && !junction) spawnJunction();
     distToNextWave -= step;
     if (distToNextWave <= 0) {
       spawnWave(-75);
@@ -2227,7 +2367,7 @@ function createGame(idx) {
     // --- lane change / lean ---
     const targetX = LANES[currentLane];
     const prevX = playerRoot.position.x;
-    playerRoot.position.x += (targetX - playerRoot.position.x) * 16 * delta;
+    if (!turn) playerRoot.position.x += (targetX - playerRoot.position.x) * 16 * delta;
     const vx = (playerRoot.position.x - prevX) / Math.max(delta, 0.001);
     playerVisual.rotation.z = THREE.MathUtils.clamp(-vx * 0.035, -0.25, 0.25);
 
@@ -2286,6 +2426,7 @@ function createGame(idx) {
     updateHawkers(delta, step);
     if (hud.heatEl) hud.heatEl.style.display = heatTimer > 0 ? 'block' : 'none';
     playerVisual.rotation.x = leanX;
+    if (turn) { updateTurn(delta, step); return; }
 
     // --- camera follows height a little ---
     const flightLift = playerRoot.position.y * 0.65;
@@ -2299,8 +2440,10 @@ function createGame(idx) {
       if (chunk.position.z - CHUNK_LENGTH / 2 > 12) {
         chunk.position.z -= CHUNK_COUNT * CHUNK_LENGTH;
         applyRoadStyleToChunk(chunk, nextChunkSequenceIndex++);
+        if (junction && chunk.position.z < junction.J.position.z) armSlot(chunk);
       }
     }
+    if (junction) { updateJunction(); if (!playing) return; }
 
     // --- player hit box ---
     const currentHeight = STAND_HEIGHT * (mode === 'slide' ? SLIDE_HEIGHT / STAND_HEIGHT : 1);
@@ -2433,7 +2576,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, setJunctionIn: (d) => (distToJunction = d), lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
