@@ -983,12 +983,12 @@ function createGame(idx) {
   let slideTimer = 0;
 
   // swiping into the side of something beside you: you bounce off it and stumble
-  function floorUnder(x) {
+  function floorUnder(x, z = 0, y = playerRoot.position.y) {
     let floor = 0;
     for (const o of obstacles) {
       if (!o.visible || o.userData.vehicle !== 'trotro' || Math.abs(o.position.x - x) > 0.95) continue;
-      const u = -o.position.z;                     // where you are along it: the bus spans |u| <= 2.4, its ramp 2.4..2.4+RAMP_LEN
-      const reach = playerRoot.position.y > ROOF_Y - 0.1 ? SHORT_GAP / 2 + 0.05 : 0;   // up top, short gaps carry you across
+      const u = z - o.position.z;                  // where you are along it: the bus spans |u| <= 2.4, its ramp 2.4..2.4+RAMP_LEN
+      const reach = y > ROOF_Y - 0.1 ? SHORT_GAP / 2 + 0.05 : 0;   // up top, short gaps carry you across
       if (Math.abs(u) <= 2.4 + reach) floor = Math.max(floor, ROOF_Y);
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
@@ -1295,28 +1295,43 @@ function createGame(idx) {
     // you gain about 0.6 m/s running clean; a stumble lets him get away a little
     thiefGap = Math.max(0.6, thiefGap - (stumbleTimer > 0 ? -3 : 0.6) * delta);
     const tz = -thiefGap;
-    // anything he can't jump or slide ahead of him: change to a clear lane
+    // anything he can't get over, under or onto: change to a clear lane. Parked trotros he runs up and along.
+    const passable = (o) => o.userData.isJumpable || o.userData.isSlideUnder || (o.userData.vehicle === 'trotro' && !o.userData.speed);
+    const up = thief.y > ROOF_Y - 0.3;
     const ahead = obstacleNear(thief.lane, tz - 30, tz + 0.5).filter((o) => o.userData.speed > 0 || o.position.z + o.userData.localBox.max.z > tz - 9);
-    if (ahead.some((o) => !o.userData.isJumpable && !o.userData.isSlideUnder)) {
+    if (ahead.some((o) => !passable(o)) && !up) {
       const free = [thief.lane - 1, thief.lane + 1, thief.lane - 2, thief.lane + 2]
-        .find((l) => l >= 0 && l <= 2 && obstacleNear(l, tz - 10, tz + 2).every((o) => o.userData.isJumpable || o.userData.isSlideUnder));
+        .find((l) => l >= 0 && l <= 2 && obstacleNear(l, tz - 10, tz + 2).every(passable));
       if (free !== undefined) thief.lane = free;
     }
+    const grounded = thief.vy === 0, jump = () => { thief.vy = JUMP_FORCE; chaserPlay(thief, 'jump'); };
     for (const o of obstacleNear(thief.lane, tz - 40, tz)) {
       const close = runSpeed + (o.userData.speed || 0), dist = tz - (o.position.z + o.userData.localBox.max.z);
-      if (o.userData.isJumpable && thief.y === 0 && dist < close * 0.4) { thief.vy = JUMP_FORCE; chaserPlay(thief, 'jump'); }
+      if (o.userData.vehicle === 'trotro' && !o.userData.speed) {
+        // no ramp and he's on the road: jump up onto it
+        if (grounded && !up && !o.userData.ramp.visible && dist > 0 && dist < close * 0.45) jump();
+        // on its roof and coming to a gap too wide to run across: jump to the next one
+        const edge = o.position.z - 2.4, toEdge = tz - edge;
+        const next = obstacleNear(thief.lane, edge - WIDE_GAP - 0.5, edge).find((n) => n !== o && n.userData.vehicle === 'trotro' && !n.userData.speed);
+        if (grounded && up && Math.abs(tz - o.position.z) <= 2.4 && next && edge - (next.position.z + 2.4) > SHORT_GAP + 0.1 && toEdge < close * 0.12) jump();
+      } else if (o.userData.isJumpable && grounded && dist < close * 0.4) jump();
       else if (o.userData.isSlideUnder && thief.slideT <= 0 && dist < close * 0.3) { thief.slideT = 0.65; chaserPlay(thief, 'slide'); }
     }
-    if (thief.y > 0 || thief.vy > 0) { thief.y += thief.vy * delta; thief.vy += GRAVITY * delta; if (thief.y <= 0) { thief.y = 0; thief.vy = 0; } }
+    // gravity down to whatever is under him: road, ramp or roof (same rule as yours)
+    const floor = floorUnder(thief.x, tz, thief.y);
+    if (thief.vy !== 0 || thief.y > floor + 0.02) {
+      thief.y += thief.vy * delta; thief.vy += GRAVITY * delta;
+      if (thief.y <= floor && thief.vy <= 0) { thief.y = floor; thief.vy = 0; }
+    } else thief.y = floor;
     if (thief.slideT > 0) thief.slideT -= delta;
-    if (thief.y === 0 && thief.slideT <= 0) chaserPlay(thief, 'run');
+    if (thief.vy === 0 && thief.slideT <= 0) chaserPlay(thief, 'run');
     thief.x += (LANES[thief.lane] - thief.x) * Math.min(1, 10 * delta);
     thief.g.position.set(thief.x, thief.y, tz);
     thief.g.visible = true;
     if (thief.act.run) thief.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
     thief.m.update(delta);
     // caught: right behind him in his lane
-    if (thiefGap < 1.4 && Math.abs(playerRoot.position.x - thief.x) < 1) {
+    if (thiefGap < 1.4 && Math.abs(playerRoot.position.x - thief.x) < 1 && Math.abs(playerRoot.position.y - thief.y) < 1) {
       catches++; score += THIEF_BONUS;
       thiefMsg(`Got him! +${THIEF_BONUS}`);
       thiefBack = 3;
