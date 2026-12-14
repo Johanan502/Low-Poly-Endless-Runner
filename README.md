@@ -17,6 +17,7 @@ Then open http://localhost:8000.
 | Move | ← → or A D | P1: A D · P2: ← → |
 | Jump | ↑, W or Space | P1: W · P2: ↑ |
 | Slide | ↓ or S | P1: S · P2: ↓ |
+| Throw pure water | E or Enter (tap on a phone) | P1: E · P2: Enter |
 | Pause | P or Esc | |
 | Restart / menu | R or Enter / M | |
 
@@ -38,6 +39,11 @@ On a phone, swipe.
 - **Junctions.** Every few hundred metres the street ends in a T. Swipe left or right as you reach the corner to take that street; a swipe well before the corner is still a lane change. Run straight on and you hit the houses. With boost or flight on, you take the corner on your own.
 - **Hawkers.** A hawker waits at the roadside with a pan of goods on her head, then steps into your lane calling out her wares. Swipe round her: running or jumping into her is a stumble, and swiping into her from the side is too.
 - **Traffic.** Parked trotros block lanes, and a trotro is too tall to jump: get onto the roofs by a ramp, then hop from roof to roof. Oncoming trotros and okadas drive at you: you can jump an okada, but not a trotro.
+- **Pure water.** Pick up packs of pure water (up to 3) and throw one back when the boys are on you: they slip, fall back, and the heat is off (+50).
+- **Set pieces.** Every few hundred metres the street changes:
+  - **Flooded street**: you surf it, fast. Dodge the floating crates; the coins show the free lane.
+  - **Open gutter**: jump just before it to grab the zipline handle and ride across. Miss it and you're in the gutter.
+  - **Rooftops**: a ramp takes you up onto a row of flat roofs. Jump every gap.
 - **Power-ups.** Magnet, boost and flight (flown superhero style, fists out front).
 
 ## The runner
