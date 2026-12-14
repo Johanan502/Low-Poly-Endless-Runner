@@ -39,6 +39,6 @@ On a phone, swipe.
 - **Traffic.** Parked trotros block lanes. Oncoming trotros and okadas drive at you: you can jump an okada, but not a trotro.
 - **Power-ups.** Magnet, boost and flight.
 
-## Your own runner (optional)
+## The runner
 
-Put a rigged `character.glb` in `me/` and it replaces `models/person.glb`. It needs clips named `Sprint`, `RunJump` and `Slide`; `Stumble`, `Crash` and `MenuIdle` are optional. `me/` is meant to stay local, so add it to `.git/info/exclude` and don't commit it.
+The runner is Dankwa's character: `me/character.glb`, with the face images in `me/` and the face and clothing helpers `me/smile_face.js` and `me/wear.js`. If `me/character.glb` is missing, the game falls back to `models/person.glb`. Clips used: `Sprint`, `RunJump`, `Slide`, `Stumble`, `Crash` and `MenuIdle`. The chasers and the thief are copies of the same rig with plain faces.
