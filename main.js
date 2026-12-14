@@ -267,10 +267,13 @@ const modelCache = new Map();
 // a long while. So scenery waits until the runner has loaded (or 8 s, so a failed runner can't block it).
 let runnerLoaded;
 const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Promise((r) => setTimeout(r, 8000))]);
-function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}) {
+// then the obstacles (~1.6 MB), which you collide with, before the ~10 MB of houses and props, which are only looked at
+let obstaclesLoaded;
+const sceneryGate = runnerGate.then(() => Promise.race([new Promise((r) => (obstaclesLoaded = r)), new Promise((r) => setTimeout(r, 6000))]));
+function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}, gate = sceneryGate) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
-    modelCache.set(key, runnerGate.then(() => loadGlb(path, height, boost, maxWidth, rotY, extraUserData)));
+    modelCache.set(key, gate.then(() => loadGlb(path, height, boost, maxWidth, rotY, extraUserData)));
   }
   return modelCache.get(key);
 }
@@ -1798,10 +1801,11 @@ function createGame(idx) {
       loadGlbCached(cfg.path, cfg.height, cfg.boost, cfg.maxWidth, cfg.rotY, {
         isJumpable: cfg.jumpable,
         slideUnder: !!cfg.slideUnder
-      })
+      }, runnerGate)
     )
   )
     .then((loaded) => {
+      obstaclesLoaded();
       const templates = loaded.map((r) => r && r.model).filter(Boolean);
       if (templates.length === 0) return;
 
