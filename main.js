@@ -660,6 +660,69 @@ const coinGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.15, 16);
 coinGeo.rotateX(Math.PI / 2);
 const coinMat = new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0x332200 });
 
+/* ---------- Traffic: trotros and okadas, low-poly, built in code ---------- */
+// Both face +Z (towards the camera) when rotation.y is 0.
+const TROTRO_LIVERY = [0xf4f1e8, 0xf2c230, 0x2f6fb5, 0xd9d9d9, 0x3a8f5c];
+const TROTRO_SLOGANS = ['God Is King', 'Sea Never Dry', 'Psalm 23', 'No Time To Check Time', 'Still Standing', 'Fear Woman', 'Nyame Bekyere', 'Who Knows Tomorrow'];
+const sloganTextures = TROTRO_SLOGANS.map((text) => {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 112;
+  const x = c.getContext('2d');
+  x.fillStyle = '#f7f3e6'; x.fillRect(0, 0, 512, 112);
+  x.strokeStyle = '#b3261e'; x.lineWidth = 10; x.strokeRect(5, 5, 502, 102);
+  x.fillStyle = '#b3261e'; x.font = 'bold 54px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText(text, 256, 58, 480);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+});
+const vMat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0.05, ...extra });
+const darkGlass = vMat(0x1d2329, { roughness: 0.3 });
+const tyreMat = vMat(0x151515, { roughness: 0.95 });
+const headlightMat = vMat(0xfff3b0, { emissive: 0xffe08a, emissiveIntensity: 0.9 });
+const tailMat = vMat(0xb3261e, { emissive: 0x7a0f0a, emissiveIntensity: 0.6 });
+const vBox = (w, h, d, mat, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); m.position.set(x, y, z); return m; };
+function wheel(r, w, x, y, z) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 14), tyreMat);
+  m.rotation.z = Math.PI / 2; m.position.set(x, y, z);
+  return m;
+}
+function buildTrotro() {
+  const g = new THREE.Group(), body = vMat(pickRandom(TROTRO_LIVERY));
+  g.add(vBox(1.9, 1.55, 4.8, body, 0, 1.2, 0));                           // body
+  g.add(vBox(1.94, 0.55, 3.7, darkGlass, 0, 1.6, -0.35));                  // side windows
+  g.add(vBox(1.7, 0.6, 0.06, darkGlass, 0, 1.55, 2.41));                   // windscreen
+  g.add(vBox(1.92, 0.12, 4.82, vMat(0x2b2b2b), 0, 0.5, 0));                // bumper line
+  g.add(vBox(1.92, 0.14, 4.82, vMat(0xb3261e), 0, 1.0, 0));                // stripe
+  g.add(vBox(1.6, 0.12, 3.4, vMat(0x4a4a4a), 0, 2.04, -0.3));              // roof rack
+  for (const [w, h, d, c, x, z] of [[0.7, 0.35, 0.6, 0x7a3e9d, -0.4, -1.2], [0.6, 0.45, 0.8, 0x2f6fb5, 0.35, -0.2], [0.8, 0.3, 0.6, 0xe0a030, -0.2, 0.8]])
+    g.add(vBox(w, h, d, vMat(c), x, 2.1 + h / 2, z));                       // luggage on the rack
+  g.add(vBox(0.3, 0.16, 0.05, headlightMat, -0.62, 0.78, 2.42), vBox(0.3, 0.16, 0.05, headlightMat, 0.62, 0.78, 2.42));
+  g.add(vBox(0.22, 0.2, 0.05, tailMat, -0.75, 0.85, -2.42), vBox(0.22, 0.2, 0.05, tailMat, 0.75, 0.85, -2.42));
+  const sign = (z, ry) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.37), new THREE.MeshBasicMaterial({ map: pickRandom(sloganTextures) }));
+    m.position.set(0, 1.96, z); m.rotation.y = ry; return m;
+  };
+  g.add(sign(2.43, 0), sign(-2.43, Math.PI));                              // slogan front and back
+  for (const [x, z] of [[-0.86, 1.6], [0.86, 1.6], [-0.86, -1.6], [0.86, -1.6]]) g.add(wheel(0.38, 0.28, x, 0.38, z));
+  return g;
+}
+function buildOkada() {
+  const g = new THREE.Group(), paint = vMat(pickRandom([0xc0392b, 0x1f5fa8, 0x222222, 0x2e8b57]));
+  const shirt = vMat(pickRandom([0xe8e8e8, 0xf1c232, 0x2a7ab0, 0xd35400])), skin = vMat(0x3e2618), helmet = vMat(pickRandom([0x111111, 0xd62828, 0xf5f5f5]));
+  g.add(wheel(0.33, 0.12, 0, 0.33, 0.72), wheel(0.33, 0.12, 0, 0.33, -0.72));
+  g.add(vBox(0.32, 0.32, 1.2, paint, 0, 0.62, 0));                         // tank and frame
+  g.add(vBox(0.36, 0.14, 0.7, vMat(0x1a1a1a), 0, 0.84, -0.3));             // seat
+  g.add(vBox(0.7, 0.05, 0.05, vMat(0x888888), 0, 1.08, 0.58));             // handlebars
+  g.add(vBox(0.14, 0.1, 0.05, headlightMat, 0, 0.92, 0.72));               // headlight
+  // rider, leaning on the bars
+  g.add(vBox(0.2, 0.18, 0.6, vMat(0x2a3550), -0.14, 0.98, -0.1), vBox(0.2, 0.18, 0.6, vMat(0x2a3550), 0.14, 0.98, -0.1));   // thighs
+  const torso = vBox(0.46, 0.6, 0.28, shirt, 0, 1.3, -0.18); torso.rotation.x = 0.3; g.add(torso);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), helmet); head.position.set(0, 1.72, 0.0); g.add(head);
+  const face = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), skin); face.position.set(0, 1.66, 0.07); g.add(face);
+  for (const sx of [-1, 1]) { const arm = vBox(0.1, 0.1, 0.52, shirt, sx * 0.28, 1.25, 0.25); arm.rotation.x = 0.45; g.add(arm); }
+  return g;
+}
+
 const fallbackObsGeo = new THREE.BoxGeometry(1.6, 1.6, 2.6);
 const fallbackObsMat = new THREE.MeshStandardMaterial({ color: 0xd62828 });
 
@@ -1212,15 +1275,16 @@ function createGame(idx) {
     thiefGap = Math.max(0.6, thiefGap - (stumbleTimer > 0 ? -3 : 0.6) * delta);
     const tz = -thiefGap;
     // anything he can't jump or slide ahead of him: change to a clear lane
-    const ahead = obstacleNear(thief.lane, tz - 9, tz + 0.5);
+    const ahead = obstacleNear(thief.lane, tz - 30, tz + 0.5).filter((o) => o.userData.speed > 0 || o.position.z + o.userData.localBox.max.z > tz - 9);
     if (ahead.some((o) => !o.userData.isJumpable && !o.userData.isSlideUnder)) {
       const free = [thief.lane - 1, thief.lane + 1, thief.lane - 2, thief.lane + 2]
         .find((l) => l >= 0 && l <= 2 && obstacleNear(l, tz - 10, tz + 2).every((o) => o.userData.isJumpable || o.userData.isSlideUnder));
       if (free !== undefined) thief.lane = free;
     }
-    for (const o of obstacleNear(thief.lane, tz - 5.2, tz)) {
-      if (o.userData.isJumpable && thief.y === 0) { thief.vy = JUMP_FORCE; chaserPlay(thief, 'jump'); }
-      else if (o.userData.isSlideUnder && thief.slideT <= 0 && o.position.z > tz - 4) { thief.slideT = 0.65; chaserPlay(thief, 'slide'); }
+    for (const o of obstacleNear(thief.lane, tz - 40, tz)) {
+      const close = runSpeed + (o.userData.speed || 0), dist = tz - (o.position.z + o.userData.localBox.max.z);
+      if (o.userData.isJumpable && thief.y === 0 && dist < close * 0.4) { thief.vy = JUMP_FORCE; chaserPlay(thief, 'jump'); }
+      else if (o.userData.isSlideUnder && thief.slideT <= 0 && dist < close * 0.3) { thief.slideT = 0.65; chaserPlay(thief, 'slide'); }
     }
     if (thief.y > 0 || thief.vy > 0) { thief.y += thief.vy * delta; thief.vy += GRAVITY * delta; if (thief.y <= 0) { thief.y = 0; thief.vy = 0; } }
     if (thief.slideT > 0) thief.slideT -= delta;
@@ -1545,7 +1609,7 @@ function createGame(idx) {
         });
       }
 
-      for (let i = 0; i < obstacles.length; i++) {
+      for (let i = 0; i < OBSTACLE_POOL; i++) {
         const old = obstacles[i];
         const wasVisible = old.visible;
         const oldPos = old.position.clone();
@@ -1566,6 +1630,18 @@ function createGame(idx) {
       }
     })
     .catch((err) => console.warn('Trap load caught:', err));
+
+  // traffic lives in the same list, so collisions, stumbles, the thief and swipe checks all treat it alike
+  const vehicles = [];
+  for (let i = 0; i < 6; i++) vehicles.push(Object.assign(buildTrotro(), { name: 'trotro' }));
+  for (let i = 0; i < 4; i++) vehicles.push(Object.assign(buildOkada(), { name: 'okada' }));
+  for (const v of vehicles) {
+    finalizeObstacle(v, v.name === 'okada', 0);
+    v.userData.vehicle = v.name;
+    v.visible = false;
+    scene.add(v);
+    obstacles.push(v);
+  }
 
   for (let i = 0; i < 40; i++) {
     const coin = new THREE.Mesh(coinGeo, coinMat);
@@ -1599,21 +1675,54 @@ function createGame(idx) {
   }
 
   function spawnObstacle(lane, zPos) {
-    const free = obstacles.filter((o) => !o.visible);
+    // now and then a parked trotro instead of a barrier or bin
+    if (Math.random() < 0.2 && spawnVehicle('trotro', lane, zPos - 1.5, 0)) return;
+    const free = obstacles.filter((o) => !o.visible && !o.userData.vehicle);
     if (free.length === 0) return;
     const obs = pickRandom(free);
     obs.position.set(LANES[lane], obs.userData.groundY || 0, zPos);
     obs.visible = true;
   }
+  function spawnVehicle(kind, lane, zPos, speed) {
+    const v = vehicles.find((o) => !o.visible && o.userData.vehicle === kind);
+    if (!v) return false;
+    v.position.set(LANES[lane], 0, zPos);
+    v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
+    v.userData.speed = speed;
+    v.visible = true;
+    return true;
+  }
+  // oncoming traffic closes faster than the road, so it passes everything between it and you. Fair only if
+  // its lane is empty all the way to you and every row ahead leaves another lane open.
+  let trafficLane = -1;   // while set, waves keep this lane clear and block only one other, until traffic comes down it
+  function trySpawnOncoming() {
+    if (obstacles.some((o) => o.visible && o.userData.speed > 0)) return;      // one at a time
+    const rows = new Map();
+    for (const o of obstacles) {
+      if (!o.visible || o.position.z > 2) continue;
+      const k = Math.round(o.position.z / 4);
+      if (!rows.has(k)) rows.set(k, new Set());
+      rows.get(k).add(LANES.indexOf(LANES.reduce((a, b) => (Math.abs(b - o.position.x) < Math.abs(a - o.position.x) ? b : a))));
+    }
+    if ([...rows.values()].some((r) => r.size > 1)) return;
+    const blocked = new Set([...rows.values()].flatMap((r) => [...r]));
+    const open = [0, 1, 2].filter((l) => !blocked.has(l));
+    if (open.length === 0) return;
+    const kind = Math.random() < 0.5 ? 'okada' : 'trotro';
+    if (spawnVehicle(kind, open.includes(trafficLane) ? trafficLane : pickRandom(open), -88, kind === 'okada' ? 9 : 6)) trafficLane = -1;
+  }
 
   // One wave = 1 (sometimes 2) blocked lanes + a coin row in a free lane.
   function spawnWave(zPos) {
     const order = [0, 1, 2].sort(() => Math.random() - 0.5);
+    if (trafficLane < 0 && playing && Math.random() < 0.22 + currentTierIndex * 0.06) trafficLane = Math.floor(Math.random() * 3);
+    if (trafficLane >= 0) order.push(order.splice(order.indexOf(trafficLane), 1)[0]);   // never block the traffic lane
     const chanceTwo = currentTierIndex === 0 ? 0.3 : currentTierIndex === 1 ? 0.5 : 0.65;
-    const twoBlocked = Math.random() < chanceTwo;
+    const twoBlocked = trafficLane < 0 && Math.random() < chanceTwo;
     const blockCount = twoBlocked ? 2 : 1;
     for (let b = 0; b < blockCount; b++) spawnObstacle(order[b], zPos);
     const safeLane = order[blockCount];
+    if (trafficLane >= 0) trySpawnOncoming();
 
     if (flightTimer <= 0) {
       for (let c = 0; c < 5; c++) {
@@ -1867,6 +1976,7 @@ function createGame(idx) {
     stumbledOn.clear();
     trail.length = 0;
     chasers.forEach((c) => { c.z = CHASE_FAR; c.g.visible = false; chaserPlay(c, 'run'); });
+    trafficLane = -1;
     thiefGap = THIEF_START; thiefBack = 0; thiefMsgT = 0; catches = 0;
     if (thief) { thief.lane = 1; thief.x = 0; thief.y = 0; thief.vy = 0; thief.slideT = 0; thief.g.position.set(0, 0, -THIEF_START); thief.g.visible = true; chaserPlay(thief, 'run'); }
     if (hud.thiefEl) hud.thiefEl.textContent = '';
@@ -2113,7 +2223,7 @@ function createGame(idx) {
     // --- obstacles ---
     for (const obs of obstacles) {
       if (!obs.visible) continue;
-      obs.position.z += step;
+      obs.position.z += step + (obs.userData.speed || 0) * delta;
 
       if (!isInvulnerable) {
         // localBox.min.y is already raised for slide-under obstacles, so only the
