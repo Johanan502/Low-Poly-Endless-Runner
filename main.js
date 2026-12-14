@@ -39,7 +39,7 @@ const HOUSE_SLOT_LENGTH = 7.0;
 const HOUSE_OVERLAP = 0.08; // tiny overlap so no hairline gap can show between neighbours
 
 // Obstacle sizing
-const JUMP_OBSTACLE_HEIGHT = 1.4; // obstacle.glb. Jump peak is ~2.0 m, so this is cleared
+const JUMP_OBSTACLE_HEIGHT = 1.0; // obstacle.glb. Jump peak is ~1.3 m, so this is cleared
 const SLIDE_CLEARANCE = 1.0; // height of the free space under slide obstacles (sliding body is ~0.8 tall)
 const SLIDE_OBSTACLE_HEIGHT = 2.4; // total height of slide obstacles
 
@@ -57,7 +57,7 @@ const FLIGHT_HEIGHT = 4.6;
 
 // Jump: ~0.83 s in the air, peak ~2.75 units
 const GRAVITY = -24;
-const JUMP_FORCE = 9.8; // peak = JUMP_FORCE² / (2·|GRAVITY|) ≈ 2.0 m; 0.82 s in the air, as before
+const JUMP_FORCE = 7.9; // peak = JUMP_FORCE² / (2·|GRAVITY|) ≈ 1.3 m; 0.66 s in the air
 
 const BASE_FOV = 60;
 const BASE_CAM_Y = 4.3;
@@ -643,8 +643,8 @@ const trapConfigs = [
   { path: './models/truck.glb', height: 4.0, boost: 1.2, maxWidth: 2.6, rotY: 0, jumpable: false },
   { path: './models/trunk.glb', height: 4.0, boost: 1.2, maxWidth: 2.6, rotY: 0, jumpable: false },
   { path: './models/truc.glb', height: 4.2, boost: 1.2, maxWidth: 2.6, rotY: 0, jumpable: false },
-  { path: './models/roadbarrier.glb', height: 1.4, boost: 1.08, maxWidth: 2.0, rotY: 0, jumpable: true },
-  { path: './models/bin.glb', height: 1.7, boost: 1.1, maxWidth: 1.9, rotY: 0, jumpable: true },
+  { path: './models/roadbarrier.glb', height: 1.0, boost: 1.08, maxWidth: 2.0, rotY: 0, jumpable: true },
+  { path: './models/bin.glb', height: 1.1, boost: 1.1, maxWidth: 1.9, rotY: 0, jumpable: true },
   // jump over this one
   { path: './models/obstacle.glb', height: JUMP_OBSTACLE_HEIGHT, boost: 1.0, maxWidth: 2.2, rotY: 0, jumpable: true },
   // slide under these two
@@ -1028,12 +1028,19 @@ function createGame(idx) {
     });
   }
   function shift(lane) {
-    if (!playing || lane < 0 || lane > 2 || zipping) return;
+    if (!playing || zipping) return;
+    if (lane < 0 || lane > 2) {                       // already in the edge lane: you run into the side of the street
+      if (flightTimer > 0 || boostTimer > 0) return;
+      bumpT = 0.15; bumpDir = lane < 0 ? -1 : 1;
+      if (inForest) forestHurt(); else stumble();
+      return;
+    }
     const beside = hawkers.find((h) => (h.state === 'stand' || h.state === 'walk') && Math.abs(h.g.position.z) < 0.9 && Math.abs(h.x - LANES[lane]) < 0.75);
     if (beside && playerRoot.position.y < 2.0) { hitHawker(beside); return; }
     if (laneBlocked(lane)) stumble();
     else currentLane = lane;
   }
+  let bumpT = 0, bumpDir = 1;
   function moveLeft() { if (turn) return; if (!tryTurn(1)) shift(currentLane - 1); }
   function moveRight() { if (turn) return; if (!tryTurn(-1)) shift(currentLane + 1); }
   function stumble() {
@@ -1899,7 +1906,7 @@ function createGame(idx) {
   for (let i = 0; i < 12; i++) vehicles.push(Object.assign(buildTrotro(), { name: 'trotro' }));
   for (let i = 0; i < 4; i++) vehicles.push(Object.assign(buildOkada(), { name: 'okada' }));
   for (const v of vehicles) {
-    finalizeObstacle(v, v.name === 'okada', 0);
+    finalizeObstacle(v, false, 0);                 // an okada with its rider is 1.9 m: too tall for a 1.3 m jump, so dodge it
     v.userData.vehicle = v.name;
     if (v.name === 'trotro') { v.userData.ramp = buildRamp(); v.add(v.userData.ramp); }
     v.visible = false;
@@ -3101,6 +3108,7 @@ function createGame(idx) {
     const targetX = LANES[currentLane];
     const prevX = playerRoot.position.x;
     if (!turn) playerRoot.position.x += (targetX - playerRoot.position.x) * 16 * delta;
+    if (bumpT > 0) { bumpT -= delta; playerRoot.position.x = targetX + bumpDir * 0.35 * Math.sin(Math.PI * Math.max(0, bumpT) / 0.15); }
     const vx = (playerRoot.position.x - prevX) / Math.max(delta, 0.001);
     playerVisual.rotation.z = THREE.MathUtils.clamp(-vx * 0.035, -0.25, 0.25) + slideBank;
 
