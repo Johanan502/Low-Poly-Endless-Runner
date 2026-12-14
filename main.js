@@ -988,7 +988,8 @@ function createGame(idx) {
     for (const o of obstacles) {
       if (!o.visible || o.userData.vehicle !== 'trotro' || Math.abs(o.position.x - x) > 0.95) continue;
       const u = -o.position.z;                     // where you are along it: the bus spans |u| <= 2.4, its ramp 2.4..2.4+RAMP_LEN
-      if (Math.abs(u) <= 2.4) floor = Math.max(floor, ROOF_Y);
+      const reach = playerRoot.position.y > ROOF_Y - 0.1 ? SHORT_GAP / 2 + 0.05 : 0;   // up top, short gaps carry you across
+      if (Math.abs(u) <= 2.4 + reach) floor = Math.max(floor, ROOF_Y);
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
     return floor;
@@ -1653,7 +1654,7 @@ function createGame(idx) {
 
   // traffic lives in the same list, so collisions, stumbles, the thief and swipe checks all treat it alike
   const vehicles = [];
-  for (let i = 0; i < 6; i++) vehicles.push(Object.assign(buildTrotro(), { name: 'trotro' }));
+  for (let i = 0; i < 12; i++) vehicles.push(Object.assign(buildTrotro(), { name: 'trotro' }));
   for (let i = 0; i < 4; i++) vehicles.push(Object.assign(buildOkada(), { name: 'okada' }));
   for (const v of vehicles) {
     finalizeObstacle(v, v.name === 'okada', 0);
@@ -1697,14 +1698,40 @@ function createGame(idx) {
 
   function spawnObstacle(lane, zPos) {
     // now and then a parked trotro instead of a barrier or bin
-    if (Math.random() < 0.2 && spawnVehicle('trotro', lane, zPos - 1.5, 0)) return;
+    const r = Math.random();
+    if (r < 0.14 && spawnConvoy(lane, zPos - 1.5)) return;
+    if (r < 0.24 && spawnVehicle('trotro', lane, zPos - 1.5, 0)) return;
     const free = obstacles.filter((o) => !o.visible && !o.userData.vehicle);
     if (free.length === 0) return;
     const obs = pickRandom(free);
     obs.position.set(LANES[lane], obs.userData.groundY || 0, zPos);
     obs.visible = true;
   }
-  function spawnVehicle(kind, lane, zPos, speed) {
+  // a row of 2-4 parked trotros nose to tail, a ramp up the first: short gaps you run across, wide ones you jump
+  const SHORT_GAP = 0.8, WIDE_GAP = 3.0;
+  function spawnConvoy(lane, zPos) {
+    const n = 2 + Math.floor(Math.random() * 3);
+    if (vehicles.filter((o) => !o.visible && o.userData.vehicle === 'trotro').length < n) return false;
+    let z = zPos;
+    for (let k = 0; k < n; k++) {
+      spawnVehicle('trotro', lane, z, 0, k === 0);
+      if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
+      if (k === n - 1) break;
+      const gap = Math.random() < 0.35 ? WIDE_GAP : SHORT_GAP;
+      if (gap === WIDE_GAP) {                         // cedis arc over a gap you have to jump
+        for (const [dz, dy] of [[-0.6, 1.3], [-1.5, 1.7], [-2.4, 1.3]]) {
+          const coin = coins.find((c) => !c.visible);
+          if (!coin) break;
+          coin.userData.isAirCoin = false;
+          coin.position.set(LANES[lane], ROOF_Y + dy, z - 2.4 + dz);
+          coin.visible = true;
+        }
+      }
+      z -= 4.8 + gap;
+    }
+    return true;
+  }
+  function spawnVehicle(kind, lane, zPos, speed, rampOk = true) {
     const v = vehicles.find((o) => !o.visible && o.userData.vehicle === kind);
     if (!v) return false;
     v.position.set(LANES[lane], 0, zPos);
@@ -1712,7 +1739,7 @@ function createGame(idx) {
     v.userData.speed = speed;
     v.visible = true;
     if (v.userData.ramp) {
-      v.userData.ramp.visible = speed === 0 && Math.random() < 0.6;
+      v.userData.ramp.visible = speed === 0 && rampOk && Math.random() < 0.6;
       // cedis along the roof (and up the ramp) of parked trotros
       if (speed === 0) {
         const spots = [-1.6, 0, 1.6].map((dz) => [zPos + dz, ROOF_Y + 0.9]);
