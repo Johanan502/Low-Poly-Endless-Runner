@@ -1366,7 +1366,7 @@ function createGame(idx) {
   }
 
   // The runner is skinned, so each player loads their own copy (not shared).
-  // me/ holds your own character (never committed: listed in .git/info/exclude); without it, person.glb.
+  // me/ holds Dankwa's character and face images; without it, person.glb.
   let runnerFace = null, mine = false;
   async function loadRunner() {
     const res = await loadGlb('./me/character.glb', STAND_HEIGHT, 1.0, 1.6, Math.PI);
