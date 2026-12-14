@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 /* =====================================================================
    TUNING – the values you are most likely to tweak
@@ -806,6 +807,15 @@ function createHud(idx) {
 
   hud.scoreEl = scoreEl;
   hud.coinEl = coinEl;
+  if (scoreEl.parentElement) {
+    hud.heatEl = document.createElement('div');
+    hud.heatEl.textContent = "They're on you!";
+    hud.heatEl.style.cssText = 'display:none;margin-top:6px;font-size:0.82em;font-weight:800;color:#ff3b30;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
+    (speedTierEl || coinEl || scoreEl).insertAdjacentElement('afterend', hud.heatEl);
+    hud.thiefEl = document.createElement('div');
+    hud.thiefEl.style.cssText = 'margin-top:6px;font-size:0.82em;font-weight:800;color:#ffd166;text-shadow:0 2px 4px rgba(0,0,0,0.5);';
+    hud.heatEl.insertAdjacentElement('beforebegin', hud.thiefEl);
+  }
   hud.speedTierEl = speedTierEl;
   hud.powerUpHudEl = powerUpHudEl;
   hud.tagEl = tagEl;
@@ -888,18 +898,43 @@ function createGame(idx) {
   playerVisual.add(fallbackPlayerMesh);
 
   let currentLane = 1;
+  let stumbleTimer = 0;   // the Stumble clip is playing
+  let heatTimer = 0;      // the boys are on your heels: stumble again before it runs out and they have you
+  let lastMoveAt = -9;    // when jump or slide was last pressed (a mistimed move is a stumble, not a crash)
+  let runTime = 0;
+  let caught = false;
+  const stumbledOn = new Set();
   let velocityY = 0;
   let isJumping = false;
   let isSliding = false;
   let slideTimer = 0;
 
-  function moveLeft() {
-    if (playing && currentLane > 0) currentLane--;
+  // swiping into the side of something beside you: you bounce off it and stumble
+  function laneBlocked(lane) {
+    if (playerRoot.position.y > 1.2 || flightTimer > 0) return false;
+    return obstacles.some((o) => {
+      if (!o.visible || Math.abs(o.position.x - LANES[lane]) > 0.9) return false;
+      const lb = o.userData.localBox;
+      return o.position.z + lb.min.z < 0.5 && o.position.z + lb.max.z > -0.5 && !(o.userData.isJumpable && playerRoot.position.y > lb.max.y - 0.15);
+    });
   }
-  function moveRight() {
-    if (playing && currentLane < 2) currentLane++;
+  function shift(lane) {
+    if (!playing || lane < 0 || lane > 2) return;
+    if (laneBlocked(lane)) stumble();
+    else currentLane = lane;
+  }
+  function moveLeft() { shift(currentLane - 1); }
+  function moveRight() { shift(currentLane + 1); }
+  function stumble() {
+    if (boostTimer > 0 || flightTimer > 0 || graceTimer > 0 || stumbleTimer > 0) return;
+    if (heatTimer > 0) { caught = true; endGame(); return; }
+    heatTimer = 7;
+    stumbleTimer = 0.8;
+    runSpeed *= 0.7;
+    if (actions.stumble) actions.stumble.timeScale = 1.6;
   }
   function jump() {
+    if (playing) lastMoveAt = runTime;
     if (playing && !isJumping && flightTimer <= 0) {
       isJumping = true;
       isSliding = false;
@@ -909,6 +944,7 @@ function createGame(idx) {
   }
   function slide() {
     if (!playing || flightTimer > 0) return;
+    lastMoveAt = runTime;
     if (isJumping) {
       // Subway style: swipe down in the air drops you back to the ground fast
       velocityY = Math.min(velocityY, -24);
@@ -1099,6 +1135,143 @@ function createGame(idx) {
     return clips.find((c) => words.some((w) => c.name.toLowerCase().includes(w)));
   }
 
+  const chasers = [];
+  const trail = [];       // {t, x, y, mode}: where you were, so the boys run the same line you did
+  const CHASE_FAR = 11, CHASE_NEAR = [2.3, 3.4], CHASE_GRAB = [0.75, 1.5];
+  function makeFigure(res, look, idleNames) {
+    const clips = res.gltf.animations || [];
+    const clip = (...w) => clips.find((c) => w.includes(c.name)) || findClip(clips, w.map((x) => x.toLowerCase()));
+    const g = SkeletonUtils.clone(res.model);
+    g.traverse((o) => {
+      if (!o.isMesh) return;
+      const name = o.material.name;   // plain skin: never the face photo
+      o.material = new THREE.MeshLambertMaterial({ color: look[name] ?? 0x3e2618, name });
+      o.frustumCulled = false;
+    });
+    g.visible = false;
+    scene.add(g);
+    const m = new THREE.AnimationMixer(g), act = {};
+    for (const [k, w] of [['run', ['Sprint', 'run']], ['jump', ['RunJump', 'jump']], ['slide', ['Slide', 'slide']], ['idle', idleNames]]) {
+      const c = clip(...w);
+      if (c) act[k] = m.clipAction(c);
+    }
+    for (const k of ['jump', 'slide']) if (act[k]) { act[k].setLoop(THREE.LoopOnce, 1); act[k].clampWhenFinished = true; }
+    if (act.jump && actions.jump) act.jump.timeScale = actions.jump.timeScale;
+    if (act.slide && actions.slide) act.slide.timeScale = actions.slide.timeScale;
+    if (act.run) act.run.play();
+    return { g, m, act, cur: act.run };
+  }
+  function makeChasers(res) {
+    [[0x2f7d4a, -0.35], [0xd63a2f, 0.35]].forEach(([shirt, side], i) => {
+      const c = makeFigure(res, { M_hair: 0x111111, M_shirt: shirt, M_pants: 0x333333, M_shoes: 0xdddddd }, ['Taunt', 'Idle', 'idle']);
+      if (c.act.run) c.act.run.time = i * 0.21;
+      chasers.push(Object.assign(c, { side }));
+    });
+    thief = makeFigure(res, { M_hair: 0x111111, M_shirt: 0xf1c232, M_pants: 0x2a3550, M_shoes: 0xeeeeee }, ['Celebrate', 'Idle', 'idle']);
+    thief.lane = 1; thief.x = 0; thief.y = 0; thief.vy = 0; thief.slideT = 0;
+    // a red cap worn backwards, on the head bone if there is one
+    let head = null;
+    thief.g.traverse((o) => { if (!head && o.isBone && /head/i.test(o.name)) head = o; });
+    if (head) {
+      const cap = new THREE.Group(), red = new THREE.MeshLambertMaterial({ color: 0xc81e1e });
+      cap.add(new THREE.Mesh(new THREE.SphereGeometry(0.115, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), red));
+      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.015, 0.12), red);
+      brim.position.set(0, 0.005, -0.13); cap.add(brim);
+      thief.g.updateMatrixWorld(true);
+      const hp = new THREE.Vector3(); head.getWorldPosition(hp);
+      cap.position.copy(hp).add(new THREE.Vector3(0, 0.13 * thief.g.scale.y, 0));
+      thief.g.add(cap); head.attach(cap);
+    }
+  }
+
+  // the thief: runs ahead in the lanes and gets round, over or under everything himself.
+  // Run clean and you gain on him; stumble and he pulls away. Catch him for a bonus, then the next one bolts.
+  let thief = null, thiefGap = 16, thiefBack = 0, thiefMsgT = 0, catches = 0;
+  const THIEF_START = 16, THIEF_BONUS = 250;
+  function obstacleNear(lane, zFrom, zTo) {
+    return obstacles.filter((o) => {
+      if (!o.visible || Math.abs(o.position.x - LANES[lane]) > 0.9) return false;
+      const lb = o.userData.localBox;
+      return o.position.z + lb.max.z > zFrom && o.position.z + lb.min.z < zTo;
+    });
+  }
+  function updateThief(delta) {
+    if (!thief) return;
+    if (thiefBack > 0) {                                   // between thieves
+      thiefBack -= delta;
+      thief.g.visible = false;
+      if (thiefBack <= 0) {
+        thiefGap = THIEF_START;
+        thief.lane = [1, 0, 2].find((l) => obstacleNear(l, -THIEF_START - 10, -THIEF_START + 4).length === 0) ?? 1;
+        thief.x = LANES[thief.lane]; thief.y = 0; thief.vy = 0;
+        thiefMsg('Another thief! Get him!');
+      }
+      return;
+    }
+    // you gain about 0.6 m/s running clean; a stumble lets him get away a little
+    thiefGap = Math.max(0.6, thiefGap - (stumbleTimer > 0 ? -3 : 0.6) * delta);
+    const tz = -thiefGap;
+    // anything he can't jump or slide ahead of him: change to a clear lane
+    const ahead = obstacleNear(thief.lane, tz - 9, tz + 0.5);
+    if (ahead.some((o) => !o.userData.isJumpable && !o.userData.isSlideUnder)) {
+      const free = [thief.lane - 1, thief.lane + 1, thief.lane - 2, thief.lane + 2]
+        .find((l) => l >= 0 && l <= 2 && obstacleNear(l, tz - 10, tz + 2).every((o) => o.userData.isJumpable || o.userData.isSlideUnder));
+      if (free !== undefined) thief.lane = free;
+    }
+    for (const o of obstacleNear(thief.lane, tz - 5.2, tz)) {
+      if (o.userData.isJumpable && thief.y === 0) { thief.vy = JUMP_FORCE; chaserPlay(thief, 'jump'); }
+      else if (o.userData.isSlideUnder && thief.slideT <= 0 && o.position.z > tz - 4) { thief.slideT = 0.65; chaserPlay(thief, 'slide'); }
+    }
+    if (thief.y > 0 || thief.vy > 0) { thief.y += thief.vy * delta; thief.vy += GRAVITY * delta; if (thief.y <= 0) { thief.y = 0; thief.vy = 0; } }
+    if (thief.slideT > 0) thief.slideT -= delta;
+    if (thief.y === 0 && thief.slideT <= 0) chaserPlay(thief, 'run');
+    thief.x += (LANES[thief.lane] - thief.x) * Math.min(1, 10 * delta);
+    thief.g.position.set(thief.x, thief.y, tz);
+    thief.g.visible = true;
+    if (thief.act.run) thief.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
+    thief.m.update(delta);
+    // caught: right behind him in his lane
+    if (thiefGap < 1.4 && Math.abs(playerRoot.position.x - thief.x) < 1) {
+      catches++; score += THIEF_BONUS;
+      thiefMsg(`Got him! +${THIEF_BONUS}`);
+      thiefBack = 3;
+    }
+    if (hud.thiefEl && thiefMsgT <= 0) hud.thiefEl.textContent = `Thief ${Math.round(thiefGap)} m`;
+  }
+  function thiefMsg(t) {
+    thiefMsgT = 1.8;
+    if (hud.thiefEl) hud.thiefEl.textContent = t;
+  }
+  function chaserPlay(c, k) {
+    const a = c.act[k] || c.act.run;
+    if (!a || c.cur === a) return;
+    a.reset().fadeIn(0.1).play();
+    if (c.cur) c.cur.fadeOut(0.1);
+    c.cur = a;
+  }
+  function updateChasers(delta, ending) {
+    const want = ending ? CHASE_GRAB : heatTimer > 0 ? CHASE_NEAR : [CHASE_FAR, CHASE_FAR + 1.5];
+    chasers.forEach((c, i) => {
+      c.z = c.z ?? CHASE_FAR;
+      const target = want[i];
+      c.z += (target - c.z) * Math.min(1, delta * (target < c.z ? 2.2 : 0.8));
+      c.g.visible = c.z < CHASE_FAR - 0.5;
+      if (ending) {
+        c.g.position.set(playerRoot.position.x + c.side * 1.6, 0, c.z);
+        if (c.z - target < 0.15) chaserPlay(c, 'idle'); else chaserPlay(c, 'run');
+      } else {
+        // where you were c.z metres ago
+        const back = runTime - c.z / Math.max(runSpeed, 1);
+        let p = trail[0] || { x: 0, y: 0, mode: 'run' };
+        for (let k = trail.length - 1; k >= 0; k--) if (trail[k].t <= back) { p = trail[k]; break; }
+        c.g.position.set(p.x + c.side * 0.5, p.y, c.z);
+        chaserPlay(c, p.mode === 'jump' ? 'jump' : p.mode === 'slide' ? 'slide' : 'run');
+      }
+      if (c.act.run) c.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
+      c.m.update(delta);
+    });
+  }
+
   function playAction(name) {
     if (!mixer) return;
     const next = actions[name] || actions.run;
@@ -1108,10 +1281,26 @@ function createGame(idx) {
     activeAction = next;
   }
 
-  // The runner is skinned, so each player loads their own copy (not shared)
-  loadGlb('./models/person.glb', STAND_HEIGHT, 1.0, 1.6, PERSON_FACING_Y)
+  // The runner is skinned, so each player loads their own copy (not shared).
+  // me/ holds your own character (never committed: listed in .git/info/exclude); without it, person.glb.
+  let runnerFace = null, mine = false;
+  async function loadRunner() {
+    const res = await loadGlb('./me/character.glb', STAND_HEIGHT, 1.0, 1.6, Math.PI);
+    if (!res) return loadGlb('./models/person.glb', STAND_HEIGHT, 1.0, 1.6, PERSON_FACING_Y);
+    mine = true;
+    try {
+      const { setWear } = await import('./me/wear.js');
+      const { setupSmileFace, FACE_LAYERS } = await import('./me/smile_face.js');
+      setWear(res.gltf.scene, { shirt: true, pants: true, shoes: true });
+      const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
+      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
+    } catch (err) { console.warn('Face setup skipped:', err); }
+    return res;
+  }
+  loadRunner()
     .then((res) => {
       if (!res) return;
+      makeChasers(res);
 
       playerVisual.remove(fallbackPlayerMesh);
       playerVisual.add(res.model);
@@ -1126,11 +1315,16 @@ function createGame(idx) {
 
       if (clips.length > 0) {
         mixer = new THREE.AnimationMixer(res.gltf.scene);
-        let runClip = findClip(clips, ['run', 'jog', 'sprint']) || findClip(clips, ['walk']);
+        const exact = (n) => (mine ? clips.find((c) => c.name === n) : null);   // our GLB has StartRun, RunJump...: no guessing
+        let runClip = exact('Sprint') || findClip(clips, ['run', 'jog', 'sprint']) || findClip(clips, ['walk']);
         if (!runClip && clips.length === 1) runClip = clips[0];
-        const jumpClip = findClip(clips, ['jump', 'hop', 'leap']);
-        const slideClip = findClip(clips, ['slide', 'roll', 'duck', 'crouch', 'dive']);
-        const idleClip = findClip(clips, ['idle', 'stand', 'breath']);
+        const jumpClip = exact('RunJump') || findClip(clips, ['jump', 'hop', 'leap']);
+        const slideClip = exact('Slide') || findClip(clips, ['slide', 'roll', 'duck', 'crouch', 'dive']);
+        const idleClip = exact('MenuIdle') || findClip(clips, ['idle', 'stand', 'breath']);
+        for (const [k, n] of [['stumble', 'Stumble'], ['crash', 'Crash']]) {
+          const c = exact(n);
+          if (c) { actions[k] = mixer.clipAction(c); actions[k].setLoop(THREE.LoopOnce, 1); actions[k].clampWhenFinished = true; }
+        }
 
         if (runClip) {
           actions.run = mixer.clipAction(runClip);
@@ -1138,11 +1332,13 @@ function createGame(idx) {
             actions.jump = mixer.clipAction(jumpClip);
             actions.jump.setLoop(THREE.LoopOnce, 1);
             actions.jump.clampWhenFinished = true;
+            actions.jump.timeScale = jumpClip.duration / ((2 * JUMP_FORCE) / -GRAVITY);   // the clip's lift-off to landing fits the jump's airtime
           }
           if (slideClip) {
             actions.slide = mixer.clipAction(slideClip);
             actions.slide.setLoop(THREE.LoopOnce, 1);
             actions.slide.clampWhenFinished = true;
+            if (mine) actions.slide.timeScale = 2.2;
             useSquashForSlide = false;
           }
           if (idleClip) actions.idle = mixer.clipAction(idleClip);
@@ -1572,6 +1768,11 @@ function createGame(idx) {
   }
 
   function updateCrashFx(delta) {
+    if (over && caught) {
+      updateChasers(delta, true);
+      if (mixer) mixer.update(delta);
+      if (runnerFace) runnerFace.update();
+    }
     for (const m of crashParts) {
       if (!m.visible) continue;
       const u = m.userData;
@@ -1658,6 +1859,17 @@ function createGame(idx) {
     airCoinSpawnTimer = 0;
 
     currentLane = 1;
+    stumbleTimer = 0;
+    heatTimer = 0;
+    lastMoveAt = -9;
+    runTime = 0;
+    caught = false;
+    stumbledOn.clear();
+    trail.length = 0;
+    chasers.forEach((c) => { c.z = CHASE_FAR; c.g.visible = false; chaserPlay(c, 'run'); });
+    thiefGap = THIEF_START; thiefBack = 0; thiefMsgT = 0; catches = 0;
+    if (thief) { thief.lane = 1; thief.x = 0; thief.y = 0; thief.vy = 0; thief.slideT = 0; thief.g.position.set(0, 0, -THIEF_START); thief.g.visible = true; chaserPlay(thief, 'run'); }
+    if (hud.thiefEl) hud.thiefEl.textContent = '';
     isJumping = false;
     isSliding = false;
     slideTimer = 0;
@@ -1716,11 +1928,16 @@ function createGame(idx) {
     over = true;
     speedLines.forEach((l) => (l.visible = false));
 
-    // the runner vanishes in a burst of debris, smoke and a flash
-    playerVisual.visible = false;
-    spawnCrashEffect();
+    if (caught) {
+      // the boys catch up and grab you: you stay on screen, going down
+      if (actions.crash) { activeAction && activeAction.fadeOut(0.1); actions.crash.reset().fadeIn(0.1).play(); activeAction = actions.crash; }
+    } else {
+      // the runner vanishes in a burst of debris, smoke and a flash
+      playerVisual.visible = false;
+      spawnCrashEffect();
+    }
 
-    result = { score: Math.floor(score), coins: coinCount };
+    result = { score: Math.floor(score), coins: coinCount, caught, catches };
     if (api.onOver) api.onOver(api);
   }
 
@@ -1770,6 +1987,9 @@ function createGame(idx) {
     runSpeed += (targetSpeed - runSpeed) * Math.min(1, SPEED_EASE * delta);
 
     const step = runSpeed * delta;
+    runTime += delta;
+    if (stumbleTimer > 0) stumbleTimer = Math.max(0, stumbleTimer - delta);
+    if (heatTimer > 0) heatTimer = Math.max(0, heatTimer - delta);
     distance += step;
     score += step; // 1 point per unit of road
     hud.scoreEl.textContent = Math.floor(score);
@@ -1848,15 +2068,23 @@ function createGame(idx) {
       playerVisual.scale.y += (squash - playerVisual.scale.y) * Math.min(1, 20 * delta);
     }
 
+    if (stumbleTimer > 0 && mode === 'run' && actions.stumble) mode = 'stumble';
+    trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode });
+    while (trail.length && trail[0].t < runTime - 3) trail.shift();
     if (clipDriven) {
       playAction(mode === 'fly' ? 'jump' : mode);
       if (actions.run) actions.run.timeScale = THREE.MathUtils.clamp(runSpeed / 12, 0.8, 3.0);
       const targetLean = mode === 'fly' ? -0.3 : mode === 'slide' && useSquashForSlide ? 0.35 : 0;
       leanX += (targetLean - leanX) * Math.min(1, 12 * delta);
       mixer.update(delta);
+      if (runnerFace) runnerFace.update();
     } else {
       updateProceduralPose(delta, mode === 'slide' && !useSquashForSlide ? 'slide' : mode);
     }
+    updateChasers(delta, false);
+    if (thiefMsgT > 0) thiefMsgT -= delta;
+    updateThief(delta);
+    if (hud.heatEl) hud.heatEl.style.display = heatTimer > 0 ? 'block' : 'none';
     playerVisual.rotation.x = leanX;
 
     // --- camera follows height a little ---
@@ -1895,12 +2123,21 @@ function createGame(idx) {
         itemBox.max.set(obs.position.x + lb.max.x - 0.1, obs.position.y + lb.max.y - 0.1, obs.position.z + lb.max.z - 0.1);
 
         const clearedByJump = obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
-        if (!clearedByJump && playerBox.intersectsBox(itemBox)) {
-          endGame();
-          return;
+        if (!clearedByJump && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
+          // right move at the wrong moment (jump or slide pressed, but too early or late): stumble through it.
+          // no move at all, or something you can't jump or slide (a car, a truck): that's the run over.
+          const u = obs.userData, tried = runTime - lastMoveAt < 2.5 || isJumping || isSliding;
+          if (tried && (u.isJumpable || u.isSlideUnder) && heatTimer <= 0 && stumbleTimer <= 0) {
+            stumbledOn.add(obs);
+            stumble();
+          } else {
+            if (tried && (u.isJumpable || u.isSlideUnder)) caught = true;   // a second stumble: they have you
+            endGame();
+            return;
+          }
         }
       }
-      if (obs.position.z > 14) obs.visible = false;
+      if (obs.position.z > 14) { obs.visible = false; stumbledOn.delete(obs); }
     }
 
     // --- power-up pickups ---
@@ -1993,6 +2230,8 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
+    debug: () => ({ obstacles, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES,
+      thief: thief && { gap: +thiefGap.toFixed(2), lane: thief.lane, y: +thief.y.toFixed(2), clip: thief.cur && thief.cur.getClip().name, back: thiefBack }, catches, score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
@@ -2076,6 +2315,7 @@ let canRestartAt = 0;
 let lastRunWasBest = false;
 
 const games = [createGame(0)];
+window.__games = games;   // debug handle for testing in the console
 games[0].onOver = onGameOver;
 
 function activeGames() {
@@ -2163,9 +2403,9 @@ function showOverOverlay() {
   const stats = document.getElementById('over-stats');
   if (mode === 1) {
     const r = games[0].getResult();
-    title.textContent = 'YOU CRASHED!';
+    title.textContent = r.caught ? 'THEY CAUGHT YOU!' : 'YOU CRASHED!';
     stats.innerHTML =
-      `Score: ${r.score}<br>🪙 ${r.coins}<br>` +
+      `Score: ${r.score}<br>🪙 ${r.coins}` + (r.catches ? ` &nbsp;·&nbsp; 🦹 ${r.catches} caught` : '') + '<br>' +
       (lastRunWasBest ? '<span style="color:#ffd166">🏆 New best!</span>' : `Best: ${bestScore}`);
   } else {
     const a = games[0].getResult();
