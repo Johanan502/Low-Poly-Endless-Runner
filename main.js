@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
 /* =====================================================================
    TUNING – the values you are most likely to tweak
@@ -75,9 +77,11 @@ const KEYS_BOTH = { ...KEYS_WASD, ...KEYS_ARROWS, ' ': 'jump' };
    ===================================================================== */
 const clock = new THREE.Clock();
 
+// phones have dense screens but weak GPUs: 1.5 looks nearly as sharp as 2 for about half the pixels
+const MAX_DPR = matchMedia('(pointer: coarse)').matches ? 1.5 : 2;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
 renderer.setScissorTest(true);
 renderer.domElement.style.display = 'block';
 document.body.appendChild(renderer.domElement);
@@ -225,6 +229,18 @@ function prepareModel(rawScene, targetHeight, boost = 1.0, maxWidth = Infinity, 
   return wrapper;
 }
 
+// a thin loading bar across the top while models download (counts files, not bytes)
+const loadBar = document.createElement('div');
+loadBar.style.cssText = 'position:fixed;top:0;left:0;height:4px;width:0;z-index:50;background:#ffd166;transition:width .2s;pointer-events:none;';
+document.body.appendChild(loadBar);
+let sceneryStarted = false, loadLeft = 1;
+THREE.DefaultLoadingManager.onProgress = (url, done, total) => {
+  loadBar.style.width = (100 * done / total).toFixed(1) + '%';
+  // the loads come in stages (runner, obstacles, scenery), so only hide once the last stage has finished
+  loadLeft = total - done;
+  if (!loadLeft && sceneryStarted) setTimeout(() => { if (!loadLeft) loadBar.style.display = 'none'; }, 400);
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 const loader = new GLTFLoader();
 // the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
 const draco = new DRACOLoader();
@@ -270,6 +286,7 @@ const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Pro
 // then the obstacles (~1.6 MB), which you collide with, before the ~10 MB of houses and props, which are only looked at
 let obstaclesLoaded;
 const sceneryGate = runnerGate.then(() => Promise.race([new Promise((r) => (obstaclesLoaded = r)), new Promise((r) => setTimeout(r, 6000))]));
+sceneryGate.then(() => (sceneryStarted = true));
 function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}, gate = sceneryGate) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
@@ -1046,6 +1063,7 @@ function createGame(idx) {
   function stumble() {
     if (boostTimer > 0 || flightTimer > 0 || graceTimer > 0 || stumbleTimer > 0) return;
     if (heatTimer > 0) { caught = true; endGame(); return; }
+    sfx.stumble();
     heatTimer = 7;
     stumbleTimer = 0.8;
     runSpeed *= 0.7;
@@ -1061,6 +1079,7 @@ function createGame(idx) {
       isSliding = false;
       slideTimer = 0;
       velocityY = JUMP_FORCE;
+      sfx.jump();
     }
   }
   function slide() {
@@ -1345,7 +1364,8 @@ function createGame(idx) {
     h.side = Math.random() < 0.5 ? -1 : 1;
     h.x = h.side * 4.3; h.state = 'wait'; h.hitDone = false;
     h.g.position.set(h.x, 0, zPos); h.g.rotation.y = Math.PI; h.g.visible = true;
-    h.bubble.material.map = bubbleTexture(pickRandom(HAWKER_CALLS)); h.bubble.visible = false;
+    h.call = pickRandom(HAWKER_CALLS);
+    h.bubble.material.map = bubbleTexture(h.call); h.bubble.visible = false;
     chaserPlay(h, 'idle');
   }
   function updateHawkers(delta, step) {
@@ -1358,6 +1378,7 @@ function createGame(idx) {
         h.g.rotation.y = h.side < 0 ? -Math.PI / 2 : Math.PI / 2;
         h.bubble.visible = true;
         chaserPlay(h, 'walk');
+        if (h.call) say(h.call);
       }
       if (h.state === 'walk') {
         const tx = LANES[h.lane], dx = tx - h.x, stepX = Math.sign(dx) * Math.min(Math.abs(dx), 5.5 * delta);
@@ -1380,6 +1401,7 @@ function createGame(idx) {
   }
   function makeChasers(res) {
     makeHawkers(res);
+    makeSpecials(res);
     [[0x2f7d4a, -0.35], [0xd63a2f, 0.35]].forEach(([shirt, side], i) => {
       const c = makeFigure(res, { M_hair: 0x111111, M_shirt: shirt, M_pants: 0x333333, M_shoes: 0xdddddd }, ['Taunt', 'Idle', 'idle']);
       if (c.act.run) c.act.run.time = i * 0.21;
@@ -1387,6 +1409,182 @@ function createGame(idx) {
     });
   }
 
+
+  /* ---------- Junction specials: cross traffic, a traffic warden, a kayayo, a funeral procession ---------- */
+  const SP = { people: false, warden: null, kayayo: null, mourners: [], bearers: [], coffin: null, trotro: buildTrotro(), okada: buildOkada() };
+  [SP.trotro, SP.okada].forEach((v) => { v.visible = false; scene.add(v); });
+  function onHead(f, obj, lift) {                      // sit obj on the figure's head bone
+    let head = null;
+    f.g.traverse((o) => { if (!head && o.isBone && /head/i.test(o.name)) head = o; });
+    f.g.add(obj);
+    if (!head) { obj.position.set(0, STAND_HEIGHT + lift, 0); return; }
+    f.g.updateMatrixWorld(true);
+    head.getWorldPosition(obj.position).y += lift;
+    head.attach(obj);
+  }
+  function specialFigure(res, look) {
+    const f = makeFigure(res, look, ['Idle', 'idle']);
+    const clips = res.gltf.animations || [];
+    const walk = clips.find((c) => c.name === 'Walk') || findClip(clips, ['walk']);
+    if (walk) f.act.walk = f.m.clipAction(walk);
+    const hit = clips.find((c) => c.name === 'Stumble');
+    if (hit) { f.act.hit = f.m.clipAction(hit); f.act.hit.setLoop(THREE.LoopOnce, 1); f.act.hit.clampWhenFinished = true; }
+    return f;
+  }
+  function makeSpecials(res) {
+    // the warden: white shirt, black trousers, a cap, and a round sign on a stick showing the way to go
+    SP.warden = specialFigure(res, { M_hair: 0x111111, M_shirt: 0xf4f4f4, M_pants: 0x1b1b1b, M_shoes: 0x111111 });
+    const cap = new THREE.Group();
+    cap.add(new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.12, 12), vMat(0x1b1b1b)));
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.175, 0.04, 12), vMat(0xf4f4f4)); band.position.y = -0.02; cap.add(band);
+    const peak = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, 0.14), vMat(0x111111)); peak.position.set(0, -0.05, 0.16); cap.add(peak);
+    onHead(SP.warden, cap, 0.12);
+    SP.paddle = new THREE.Mesh(new THREE.CircleGeometry(0.65, 24), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    SP.paddle.position.set(-0.7, 2.6, 0.1);
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 6), vMat(0x9aa0a6)); stick.position.set(-0.7, 1.6, 0.1);
+    SP.warden.g.add(SP.paddle, stick);
+    SP.podium = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.4, 14), vMat(0xf2c230));
+    SP.podium.visible = false; scene.add(SP.podium);
+    // the kayayo: a head porter with a big basin of goods
+    SP.kayayo = specialFigure(res, { M_hair: 0x111111, M_shirt: 0x2a9d8f, M_pants: 0xe9c46a, M_shoes: 0x6b4226 });
+    const basin = new THREE.Group();
+    basin.add(new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.38, 0.28, 16), vMat(0xb8bcc2, { metalness: 0.5, roughness: 0.4 })));
+    for (let k = 0; k < 9; k++) {
+      const [col] = GOODS[k % GOODS.length], a = (k / 9) * Math.PI * 2, r = k === 8 ? 0 : 0.3;
+      const item = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.18), vMat(col));
+      item.position.set(Math.cos(a) * r, 0.2 + (k === 8 ? 0.1 : 0), Math.sin(a) * r); item.rotation.y = a;
+      basin.add(item);
+    }
+    onHead(SP.kayayo, basin, 0.3);
+    SP.kayayoCall = bubbleTexture('Agoo! Make way!'); SP.kayayoAngry = bubbleTexture('Ei! My load!', true);
+    SP.kayayo.bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: SP.kayayoCall, depthTest: false }));
+    SP.kayayo.bubble.scale.set(3.2, 0.8, 1); SP.kayayo.bubble.position.set(0, STAND_HEIGHT + 1.4, 0); SP.kayayo.bubble.renderOrder = 10;
+    SP.kayayo.g.add(SP.kayayo.bubble);
+    // the funeral: mourners in red and black, and pallbearers who dance with the coffin
+    for (let i = 0; i < 6; i++) SP.mourners.push(specialFigure(res, { M_hair: 0x111111, M_shirt: i % 2 ? 0xb3261e : 0x1a1a1a, M_pants: i % 3 ? 0x1a1a1a : 0xb3261e, M_shoes: 0x111111 }));
+    for (let i = 0; i < 4; i++) SP.bearers.push(specialFigure(res, { M_hair: 0x111111, M_shirt: 0x1a1a1a, M_pants: 0x1a1a1a, M_shoes: 0xf4f4f4 }));
+    SP.coffin = new THREE.Group();
+    SP.coffin.add(new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.5, 0.62), vMat(0x4a2c1a, { roughness: 0.5 })));
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.06, 0.66), vMat(0xd4a52c, { metalness: 0.7, roughness: 0.3 })); trim.position.y = 0.12; SP.coffin.add(trim);
+    SP.coffin.visible = false; scene.add(SP.coffin);
+    SP.people = true;
+  }
+  function paddleTexture(dir) {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const x = c.getContext('2d');
+    x.fillStyle = '#ffffff'; x.beginPath(); x.arc(64, 64, 62, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#1f8a3a'; x.beginPath(); x.arc(64, 64, 52, 0, Math.PI * 2); x.fill();
+    x.fillStyle = '#ffffff'; x.font = 'bold 80px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(dir > 0 ? '←' : dir < 0 ? '→' : '↑', 64, 68);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+  const SPECIALS_X = ['trotro', 'okada', 'warden', 'funeral'];
+  let nextSpecial;
+  function startSpecial(type) {
+    let kind = nextSpecial !== undefined ? nextSpecial : type === 'X' ? (Math.random() < 0.8 ? pickRandom(SPECIALS_X) : null) : Math.random() < 0.45 ? 'kayayo' : null;
+    nextSpecial = undefined;
+    if (kind && kind !== 'trotro' && kind !== 'okada' && !SP.people) kind = null;
+    if (!kind) return null;
+    const side = Math.random() < 0.5 ? -1 : 1, sp = { kind, side, t: 0, started: false, done: false, x: 0 };
+    if (kind === 'warden') {
+      sp.dir = pickRandom([1, -1, 0]);
+      SP.paddle.material.map = paddleTexture(sp.dir); SP.paddle.material.needsUpdate = true;
+      SP.warden.g.visible = SP.podium.visible = true;
+      SP.warden.g.rotation.y = 0;
+      chaserPlay(SP.warden, 'idle');
+    } else if (kind === 'kayayo') {
+      sp.x = side * 5.6;
+      SP.kayayo.g.visible = true; SP.kayayo.bubble.visible = false; SP.kayayo.bubble.material.map = SP.kayayoCall;
+      SP.kayayo.g.rotation.y = side * Math.PI / 2;
+      chaserPlay(SP.kayayo, 'idle');
+    } else if (kind === 'funeral') {
+      const T0 = -junction.J.position.z / Math.max(runSpeed, 1);
+      sp.lead = -side * (4 + Math.random() * 1.5) + side * 1.5 * T0;     // timed so the line is across the road as you get there
+      [...SP.mourners, ...SP.bearers].forEach((f) => { f.g.visible = true; f.g.rotation.y = side * Math.PI / 2; chaserPlay(f, 'walk'); });
+      SP.coffin.visible = true;
+    }
+    return sp;
+  }
+  function endSpecial() {
+    const sp = junction && junction.special;
+    if (!sp) return;
+    [SP.trotro, SP.okada, SP.coffin, SP.podium].forEach((o) => o && (o.visible = false));
+    if (SP.people) [SP.warden, SP.kayayo, ...SP.mourners, ...SP.bearers].forEach((f) => (f.g.visible = false));
+    junction.special = null;
+  }
+  // the warden's verdict on the way you took: sgn +1 left, -1 right, 0 straight on
+  function judgeWarden(sgn) {
+    const sp = junction && junction.special;
+    if (!sp || sp.kind !== 'warden' || sp.done) return;
+    sp.done = true;
+    if (sgn === sp.dir) { score += 100; toast('The warden waves you through! +100'); }
+    else { heatTimer = 7; sfx.whistle(); toast('*Whistle!* Wrong way: the boys are on you'); }
+  }
+  function updateSpecial(delta) {
+    const sp = junction.special;
+    if (!sp) return;
+    sp.t += delta;
+    const zc = junction.J.position.z, px = playerRoot.position.x, py = playerRoot.position.y;
+    const near = (x, z, hx, hz) => playing && flightTimer <= 0 && Math.abs(x - px) < hx && Math.abs(z) < hz;
+    if (sp.kind === 'trotro' || sp.kind === 'okada') {
+      const v = SP[sp.kind], speed = sp.kind === 'trotro' ? 10 : 12;
+      if (!sp.started) {                                   // set off so it reaches your lane as you reach the crossing
+        const T = -zc / Math.max(runSpeed, 1);
+        if (T <= Math.abs(sp.side * 22 - px) / speed) {
+          sp.started = true; sp.x = sp.side * 22;
+          v.visible = true; v.rotation.y = -sp.side * Math.PI / 2;
+          toast(sp.kind === 'trotro' ? 'Trotro coming across! Take a turn!' : 'Okada crossing! Change lanes!');
+          sfx.honk();   // a trotro is too long to dodge by a lane
+        }
+      } else {
+        sp.x -= sp.side * speed * delta;
+        v.position.set(sp.x, 0, zc);
+        if (!sp.done && near(sp.x, zc, sp.kind === 'trotro' ? 2.8 : 1.3, sp.kind === 'trotro' ? 1.3 : 0.6)) {
+          sp.done = true;
+          if (sp.kind === 'trotro') { caught = false; endGame(); } else stumble();
+        }
+      }
+    } else if (sp.kind === 'warden') {
+      const w = SP.warden;
+      SP.podium.position.set(5.4, 0.2, zc + 6);
+      w.g.position.set(5.4, 0.4, zc + 6);
+      w.g.rotation.y = Math.sin(sp.t * 2) * 0.15;                       // turns to wave the cars on
+      SP.paddle.rotation.z = Math.sin(sp.t * 5) * 0.12;
+      w.m.update(delta);
+      if (!sp.toasted && zc > -45) { sp.toasted = true; toast('Traffic warden: follow his sign for a bonus'); }
+    } else if (sp.kind === 'kayayo') {
+      const k = SP.kayayo, z = zc + 30;
+      if (!sp.walking && z > -40) {                       // she steps out so she's in your lane as you get to her
+        sp.walking = true; k.bubble.visible = true; chaserPlay(k, 'walk');
+        sp.x = THREE.MathUtils.clamp(LANES[currentLane] + sp.side * 1.4 * (-z / Math.max(runSpeed, 1)), -6, 6);
+      }
+      if (sp.walking && !sp.hit) sp.x -= sp.side * 1.4 * delta;
+      if (Math.abs(sp.x) > 6.5 && sp.walking) { k.g.visible = false; }
+      k.g.position.set(sp.x, 0, z);
+      if (!sp.hit && k.g.visible && near(sp.x, z, 0.75, 0.55) && py < 2.0) {
+        sp.hit = true; chaserPlay(k, 'hit');
+        k.bubble.material.map = SP.kayayoAngry;
+        stumble();
+      }
+      k.m.update(delta);
+    } else if (sp.kind === 'funeral') {
+      sp.lead -= sp.side * 1.5 * delta;
+      if (!sp.toasted && zc > -45) { sp.toasted = true; toast('Funeral procession crossing: find a gap!'); }
+      const along = (o) => sp.lead + sp.side * o;
+      [0, 1.5, 3, 12, 13.5, 15].forEach((o, i) => {
+        const f = SP.mourners[i], x = along(o);
+        f.g.position.set(x, 0, zc);
+        if (!sp.hit && near(x, zc, 0.6, 0.6)) { sp.hit = true; stumble(); }
+        f.m.update(delta);
+      });
+      const cx = along(7.5), bob = Math.abs(Math.sin(sp.t * 4)) * 0.12;   // the bearers dance the coffin along
+      SP.bearers.forEach((f, i) => { f.g.position.set(cx + (i < 2 ? -0.7 : 0.7), bob, zc + (i % 2 ? 0.45 : -0.45)); f.m.update(delta); });
+      SP.coffin.position.set(cx, 1.85 + bob, zc);
+      SP.coffin.rotation.x = Math.sin(sp.t * 2) * 0.15;
+      if (!sp.hit && near(cx, zc, 1.4, 0.9)) { sp.hit = true; stumble(); }
+    }
+  }
 
   function chaserPlay(c, k) {
     const a = c.act[k] || c.act.run;
@@ -1427,11 +1625,15 @@ function createGame(idx) {
   // the paraglider for the flight power-up: a kente-striped wing on lines down to the hands
   const gliderHands = [];
   const glider = new THREE.Group(), GL_R = 3.2, GL_SPAN = 1.95, GL_ENDS = 3.0;
-  {
+  function wingTexture(bands) {                       // the wing's colour bands, from the shop
     const c = document.createElement('canvas'); c.width = 256; c.height = 16;
-    const x = c.getContext('2d'), bands = ['#f2c230', '#1f7a3a', '#c0392b', '#f2c230', '#111111', '#1f7a3a', '#f2c230', '#c0392b'];
+    const x = c.getContext('2d');
     bands.forEach((b, i) => { x.fillStyle = b; x.fillRect(i * 32, 0, 32, 16); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(i * 32 + 13, 0, 6, 16); });
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = 2;
+    return tex;
+  }
+  {
+    const tex = wingTexture(wingColours());
     const geo = new THREE.CylinderGeometry(GL_R, GL_R, 1.9, 20, 1, true, Math.PI - GL_SPAN / 2, GL_SPAN);
     geo.rotateX(Math.PI / 2).translate(0, GL_ENDS - GL_R * Math.cos(GL_SPAN / 2), 0);
     glider.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })));
@@ -1509,7 +1711,20 @@ function createGame(idx) {
 
   // The runner is skinned, so each player loads their own copy (not shared).
   // me/ holds Dankwa's character and face images; without it, person.glb.
-  let runnerFace = null, mine = false;
+  let runnerFace = null, mine = false, runnerShirt = null, shirtColour = null;
+  // what you bought in the shop: the shirt's pattern and the paraglider's colours
+  function applyLook() {
+    if (runnerShirt) {
+      const t = outfitTexture();
+      runnerShirt.map = t;
+      runnerShirt.color.copy(t ? new THREE.Color(0xffffff) : shirtColour);
+      runnerShirt.needsUpdate = true;
+    }
+    const wing = glider.children[0].material;
+    if (wing.map) wing.map.dispose();
+    wing.map = wingTexture(wingColours());
+    wing.needsUpdate = true;
+  }
   async function loadRunner() {
     const res = await loadGlb('./me/character.glb', STAND_HEIGHT, 1.0, 1.6, Math.PI);
     if (!res) return loadGlb('./models/person.glb', STAND_HEIGHT, 1.0, 1.6, PERSON_FACING_Y);
@@ -1518,6 +1733,8 @@ function createGame(idx) {
       const { setWear } = await import('./me/wear.js');
       const { setupSmileFace, FACE_LAYERS } = await import('./me/smile_face.js');
       setWear(res.gltf.scene, { shirt: true, pants: true, shoes: true });
+      res.gltf.scene.traverse((o) => { if (o.isMesh && o.material && o.material.name === 'M_shirt') { runnerShirt = o.material; shirtColour = o.material.color.clone(); } });
+      applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
       runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
     } catch (err) { console.warn('Face setup skipped:', err); }
@@ -1754,9 +1971,11 @@ function createGame(idx) {
       return arm;
     });
     junction = { J, hidden, arms, clones: new Map(), type, open, sign };
+    junction.special = startSpecial(type);
   }
   function clearJunction() {
     if (!junction) return;
+    endSpecial();
     junction.hidden.forEach((o) => (o.visible = true));
     junction.J.remove(junction.sign);
     junction.arms.forEach((a) => scene.remove(a));
@@ -1767,6 +1986,8 @@ function createGame(idx) {
     junction.arms.forEach((a) => { a.position.set(shiftX, 0, junction.J.position.z); a.updateMatrixWorld(true); });
   }
   function startTurn(sgn) {
+    judgeWarden(sgn);
+    endSpecial();
     turn = { sgn, t: 0, shift: 0, arm: junction.arms.find((a) => a.userData.sgn === sgn) };
     // lateral place in the new street: how far the junction's centre was from you, held to the lanes
     turn.xTarget = THREE.MathUtils.clamp(sgn * junction.J.position.z, LANES[0], LANES[2]);
@@ -1781,10 +2002,11 @@ function createGame(idx) {
     return true;
   }
   // per frame while a junction is on the road (not turning)
-  function updateJunction() {
+  function updateJunction(delta) {
     const zj = junction.J.position.z;
     placeArms();
     const X = junction.type === 'X';
+    updateSpecial(delta);
     roadPool.forEach((c) => (c.visible = X || c === junction.J || c.position.z > zj));
     // nothing beyond the corner: it would be inside the houses (at a crossroads, just keep the crossing clear)
     const inside = (z) => z < zj + 5 && (!X || z > zj - 12);
@@ -1793,6 +2015,7 @@ function createGame(idx) {
     for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
     for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
     if (X && zj > WALL_AT) {                                         // straight over the crossroads
+      judgeWarden(0);
       clearJunction();
       distToJunction = 220 + Math.random() * 200;
     } else if (zj > 0.5 && !X && (flightTimer > 0 || boostTimer > 0)) startTurn(junction.type === 'L' ? junction.open : Math.random() < 0.5 ? 1 : -1);   // powered up: it turns for you
@@ -2061,6 +2284,7 @@ function createGame(idx) {
   function spawnVehicle(kind, lane, zPos, speed, rampOk = true) {
     const v = vehicles.find((o) => !o.visible && o.userData.vehicle === kind);
     if (!v) return false;
+    if (kind === 'trotro' && speed > 0 && Math.random() < 0.35) say(pickRandom(['Circle! Circle!', 'Kaneshie! Kaneshie!', 'Madina! Madina!', 'Accra! Accra!']));   // the mate hanging out of the door
     v.position.set(LANES[lane], 0, zPos);
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
@@ -2113,7 +2337,7 @@ function createGame(idx) {
     for (let b = 0; b < blockCount; b++) spawnObstacle(order[b], zPos);
     const safeLane = order[blockCount];
     if (trafficLane >= 0) trySpawnOncoming();
-    else if (playing && Math.random() < 0.3 + currentTierIndex * 0.05) spawnHawker(zPos + 11 + runSpeed * 0.27);
+    else if (playing && Math.random() < 0.3 + currentTierIndex * 0.05 + (district && district.kind === 'market' ? 0.35 : 0)) spawnHawker(zPos + 11 + runSpeed * 0.27);
 
     if (flightTimer <= 0) {
       for (let c = 0; c < 5; c++) {
@@ -2408,6 +2632,8 @@ function createGame(idx) {
     distToJunction = 160;
     clearPiece();
     endForest();
+    endDistrict();
+    distToDistrict = 600;
     forestDark = 0;
     applyForestLight();
     distToPiece = 300;
@@ -2444,6 +2670,8 @@ function createGame(idx) {
   }
 
   function endGame() {
+    sfx.crash();
+    windLevel(0);
     playing = false;
     over = true;
     speedLines.forEach((l) => (l.visible = false));
@@ -2781,6 +3009,7 @@ function createGame(idx) {
           chasers.forEach((c) => (c.z = CHASE_FAR + 3));
           score += 50;
           toast('Splash! +50');
+          sfx.splash();
         }
       }
     }
@@ -2799,24 +3028,38 @@ function createGame(idx) {
   let inForest = false, forestHold = false, forestDark = 0, hurtTimer = 0, mmTimer = 0;
   const DAY = new THREE.Color(0xd6ecf9), NIGHT = new THREE.Color(0x0b1a12), WHITE = new THREE.Color(0xffffff), DOME_NIGHT = new THREE.Color(0x1d2b22);
   const AMB_DAY = new THREE.Color(0xfff6e5), AMB_NIGHT = new THREE.Color(0x7fa58a);
+  // lighting: daylight, blended toward the district's look, then toward the forest's dark on top
+  function pal(fog, near, far, amb, ambCol, sun, sunCol, dome, sunOp, cloud) {
+    return { fog: new THREE.Color(fog), near, far, amb, ambCol: new THREE.Color(ambCol), sun, sunCol: new THREE.Color(sunCol), dome: new THREE.Color(dome), sunOp, cloud };
+  }
+  const PAL_DAY = pal(0xd6ecf9, 30, 90, 0.9, 0xfff6e5, 1.25, 0xfff1d6, 0xffffff, 1, 0.78);
+  const PAL_FOREST = pal(0x0b1a12, 8, 48, 0.4, 0x7fa58a, 0.25, 0xfff1d6, 0x1d2b22, 0, 0.08);
+  const _pal = pal(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  function mixPal(out, a, b, k) {
+    for (const c of ['fog', 'ambCol', 'sunCol', 'dome']) out[c].copy(a[c]).lerp(b[c], k);
+    for (const n of ['near', 'far', 'amb', 'sun', 'sunOp', 'cloud']) out[n] = a[n] + (b[n] - a[n]) * k;
+    return out;
+  }
   function updateForestLight(delta) {
     const target = inForest ? 1 : 0;
-    if (forestDark === target) return;
-    forestDark = THREE.MathUtils.clamp(forestDark + Math.sign(target - forestDark) * delta * 0.8, 0, 1);
+    if (forestDark !== target) forestDark = THREE.MathUtils.clamp(forestDark + Math.sign(target - forestDark) * delta * 0.8, 0, 1);
     applyForestLight();
   }
   function applyForestLight() {
-    const k = forestDark;
-    scene.fog.color.copy(DAY).lerp(NIGHT, k);
-    scene.background.copy(scene.fog.color);
-    scene.fog.near = 30 - 22 * k;
-    scene.fog.far = 90 - 42 * k;
-    ambient.intensity = 0.9 - 0.5 * k;
-    ambient.color.copy(AMB_DAY).lerp(AMB_NIGHT, k);
-    sunLight.intensity = 1.25 - 1.0 * k;
-    if (skyDome) skyDome.material.color.copy(WHITE).lerp(DOME_NIGHT, k);
-    if (skySun) skySun.material.opacity = 1 - k;
-    skyClouds.forEach((c) => (c.material.opacity = 0.78 * (1 - k * 0.9)));
+    const p = mixPal(_pal, PAL_DAY, district ? district.pal : PAL_DAY, districtK);
+    mixPal(p, p, PAL_FOREST, forestDark);
+    scene.fog.color.copy(p.fog);
+    scene.background.copy(p.fog);
+    scene.fog.near = p.near;
+    scene.fog.far = p.far;
+    ambient.intensity = p.amb;
+    ambient.color.copy(p.ambCol);
+    sunLight.intensity = p.sun;
+    sunLight.color.copy(p.sunCol);
+    if (skyDome) skyDome.material.color.copy(p.dome);
+    if (skySun) skySun.material.opacity = p.sunOp;
+    skyClouds.forEach((c) => (c.material.opacity = p.cloud));
+    lampGlows.forEach((g) => (g.visible = district && district.kind === 'evening' && districtK > 0.05, g.material.opacity = districtK));
   }
 
   // trees: instanced, so a whole forest is three draw calls; they ride the treadmill and wrap like the road
@@ -2880,6 +3123,7 @@ function createGame(idx) {
   puff.visible = false;
   scene.add(puff);
   function poof(at) {
+    sfx.poof();
     puff.position.copy(at);
     puff.scale.setScalar(0.4);
     puff.material.opacity = 0.7;
@@ -2995,6 +3239,7 @@ function createGame(idx) {
     if (boss.state === 'off' && zs > FOREST_BOSS_AT) {
       boss.state = 'descend'; boss.t = 0; boss.hp = BOSS_HP; boss.g.visible = true; boss.atk = null;
       toast('Sasabonsam! Shoot it, and keep out from under its feet!');
+      sfx.growl();
     }
     if (boss.state !== 'off') updateBoss(delta);
   }
@@ -3050,6 +3295,7 @@ function createGame(idx) {
       if (boss.state === 'fight') st.v.copy(boss.g.position).sub(st.m.position).normalize().multiplyScalar(40);   // the catapult goes for the big one
       else st.v.set(0, 0.6, -40);
       st.m.visible = true;
+      sfx.snap();
     });
   }
   function updateStones(delta) {
@@ -3093,6 +3339,105 @@ function createGame(idx) {
     boss.state = 'off'; boss.g.visible = false; boss.ring.visible = false; boss.atk = null;
   }
 
+  /* ---------- Districts: every so often the street changes for a while ----------
+     Market street (stalls under umbrellas, more hawkers), beach road (sand, sea and coconut palms on the left),
+     harmattan haze, and evening (lamps lit). They never overlap a set piece or a junction. */
+  const DISTRICTS = {
+    market: { name: 'Market street: mind the hawkers', pal: PAL_DAY },
+    beach: { name: 'Beach road', pal: pal(0xcde9f4, 40, 120, 1.0, 0xfffaf0, 1.4, 0xfff6e0, 0xffffff, 1, 0.6) },
+    harmattan: { name: 'Harmattan haze', pal: pal(0xd9bb8e, 9, 58, 0.85, 0xffe0b0, 0.75, 0xffd9a0, 0xe6c99c, 0.35, 0.3) },
+    evening: { name: 'Evening: the lamps come on', pal: pal(0x3b3553, 18, 80, 0.5, 0xffc590, 0.35, 0xff9a5a, 0x5d4f7e, 0.15, 0.22) }
+  };
+  const DISTRICT_LEN = 230;
+  let district = null, districtK = 0, distToDistrict = 600, nextDistrict = null, lastDistrict = null;
+  const districtGroup = new THREE.Group();            // local z 0 = where it starts; rides the treadmill
+  scene.add(districtGroup);
+  // market stalls: a table, a pole and a coloured umbrella, every 3.2 m on both kerbs
+  const STALLS = 2 * Math.ceil(DISTRICT_LEN / 3.2);
+  const stallTop = new THREE.InstancedMesh(new THREE.BoxGeometry(2.0, 0.12, 1.1), vMat(0x8b5a2b), STALLS);
+  const stallLegs = new THREE.InstancedMesh(new THREE.BoxGeometry(1.9, 0.8, 1.0), vMat(0x5c3a1e), STALLS);
+  const stallGoods = new THREE.InstancedMesh(new THREE.BoxGeometry(1.7, 0.22, 0.8), vMat(0xffffff), STALLS);
+  const stallPole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 5), vMat(0x9aa0a6), STALLS);
+  const stallUmb = new THREE.InstancedMesh(new THREE.ConeGeometry(1.35, 0.55, 8), vMat(0xffffff), STALLS);
+  // beach: sand and sea on the left, and coconut palms
+  const sand = new THREE.Mesh(new THREE.PlaneGeometry(40, DISTRICT_LEN + 40), vMat(0xe8cf9a));
+  sand.rotation.x = -Math.PI / 2; sand.position.set(-24.5, 0.02, -DISTRICT_LEN / 2);
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(200, DISTRICT_LEN + 120), new THREE.MeshStandardMaterial({ color: 0x2f8fb3, roughness: 0.2, metalness: 0.2 }));
+  sea.rotation.x = -Math.PI / 2; sea.position.set(-124, 0.0, -DISTRICT_LEN / 2);
+  const PALMS = Math.ceil(DISTRICT_LEN / 5);
+  const palmTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.14, 0.22, 6, 6).translate(0, 3, 0), vMat(0x8a6a45), PALMS);
+  const palmCrown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), vMat(0x2f7d32, { flatShading: true }), PALMS);
+  const districtMeshes = { market: [stallTop, stallLegs, stallGoods, stallPole, stallUmb], beach: [sand, sea, palmTrunk, palmCrown] };
+  Object.values(districtMeshes).flat().forEach((m) => { m.visible = false; m.frustumCulled = false; districtGroup.add(m); });
+  {
+    const UMB = [0xe63946, 0xf4a261, 0x2a9d8f, 0xf2c230, 0x1d70b8, 0x7b2cbf], GOODS_C = [0xf28c28, 0x8bc34a, 0xd9b25f, 0xc0392b, 0xf5f5f5];
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
+    for (let i = 0; i < STALLS; i++) {
+      const sd = i % 2 ? 1 : -1, z = -Math.floor(i / 2) * 3.2 - 1.6 * (sd > 0), x = sd * 5.4;
+      stallTop.setMatrixAt(i, m.makeTranslation(x, 0.86, z));
+      stallLegs.setMatrixAt(i, m.makeTranslation(x, 0.4, z));
+      stallGoods.setMatrixAt(i, m.makeTranslation(x, 1.03, z)); stallGoods.setColorAt(i, c.setHex(GOODS_C[i % GOODS_C.length]));
+      stallPole.setMatrixAt(i, m.makeTranslation(x + sd * 0.7, 1.6, z));
+      stallUmb.setMatrixAt(i, m.makeTranslation(x + sd * 0.3, 2.45, z)); stallUmb.setColorAt(i, c.setHex(UMB[(i * 7) % UMB.length]));
+    }
+    for (let i = 0; i < PALMS; i++) {
+      const x = -6.5 - (i % 3) * 3.5 - Math.random(), z = -i * 5 - Math.random() * 2, lean = 0.12 + Math.random() * 0.15;
+      q.setFromEuler(new THREE.Euler(0, 0, lean));
+      palmTrunk.setMatrixAt(i, m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(1, 1, 1)));
+      palmCrown.setMatrixAt(i, m.compose(new THREE.Vector3(x - Math.sin(lean) * 6, 6.1, z), new THREE.Quaternion(), new THREE.Vector3(1.9, 0.45, 1.9)));
+    }
+  }
+  // lamp glows on the light poles, for the evening
+  const lampGlows = [];
+  const glowTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d'), gr = x.createRadialGradient(32, 32, 2, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,240,200,1)'); gr.addColorStop(0.3, 'rgba(255,200,120,0.6)'); gr.addColorStop(1, 'rgba(255,180,90,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+  for (const a of poleLineSlots) {
+    if (a.userData.poleKind !== 1) continue;
+    const g = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffd08a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    g.scale.set(2.2, 2.2, 1); g.position.set(0, 5.3, 0); g.visible = false;
+    a.add(g); lampGlows.push(g);
+  }
+
+  function startDistrict(kind) {
+    kind = kind || pickRandom(Object.keys(DISTRICTS).filter((k) => k !== lastDistrict));
+    lastDistrict = kind;
+    district = { kind, ...DISTRICTS[kind], toasted: false };
+    districtGroup.position.set(0, 0, -90);
+    (districtMeshes[kind] || []).forEach((m) => { m.visible = true; if (m.isInstancedMesh) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; } });
+  }
+  function endDistrict() {
+    if (!district) return;
+    Object.values(districtMeshes).flat().forEach((m) => (m.visible = false));
+    for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) a.visible = true;
+    district = null; districtK = 0;
+    applyForestLight();
+    distToDistrict = 700 + Math.random() * 300;
+    distToJunction = Math.max(distToJunction, 40);
+    distToPiece = Math.max(distToPiece, 80);
+  }
+  function updateDistrict(step) {
+    if (!district) {
+      if ((distToDistrict -= step) <= 0 && !piece && !junction && !turn) { startDistrict(nextDistrict); nextDistrict = null; }
+      return;
+    }
+    const zs = (districtGroup.position.z += step);
+    districtK = THREE.MathUtils.clamp(Math.min(zs / 40, (DISTRICT_LEN - zs) / 40), 0, 1);
+    if (!district.toasted && zs > 0) { district.toasted = true; toast(district.name); }
+    // the market's stalls take the place of the street's side props; the beach has no houses on its left
+    if (district.kind === 'market' || district.kind === 'beach') {
+      for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) {
+        const wz = a.parent.position.z + a.position.z, inside = wz < zs + 4 && wz > zs - DISTRICT_LEN - 4;
+        a.visible = !(inside && (district.kind === 'market' ? list === sidePropSlots : a.userData.side < 0));
+      }
+    }
+    if (zs > DISTRICT_LEN + 10) endDistrict();
+  }
+
   /* ---------- Per-frame update ---------- */
   function updateGame(delta) {
     // --- speed tier by distance run ---
@@ -3116,6 +3461,7 @@ function createGame(idx) {
     if (graceTimer > 0) graceTimer = Math.max(0, graceTimer - delta);
     if (wasInvulnerable && boostTimer <= 0 && flightTimer <= 0) graceTimer = 1.4;
     updatePowerUpUI();
+    if (playing) { beat(runSpeed); windLevel(gliderK); }
 
     if (wasFlying && flightTimer <= 0) {
       coins.forEach((c) => {
@@ -3154,9 +3500,10 @@ function createGame(idx) {
 
     // --- wave spawner: spacing grows with speed so it stays fair ---
     distToJunction -= step;
-    if (distToJunction <= 0 && !junction && !piece) spawnJunction();
+    if (distToJunction <= 0 && !junction && !piece && !district) spawnJunction();
     distToPiece -= step;
-    if (distToPiece <= 0 && !piece && !junction && !turn) { startPiece(nextKind); nextKind = null; }
+    if (distToPiece <= 0 && !piece && !junction && !turn && !district) { startPiece(nextKind); nextKind = null; }
+    updateDistrict(step);
     distToNextWave -= step;
     if (distToNextWave <= 0 && !(piece && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece
       spawnWave(-75);
@@ -3277,7 +3624,7 @@ function createGame(idx) {
         if (junction && chunk.position.z < junction.J.position.z) armSlot(chunk);
       }
     }
-    if (junction) { updateJunction(); if (!playing) return; }
+    if (junction) { updateJunction(delta); if (!playing) return; }
 
     // --- player hit box ---
     const currentHeight = STAND_HEIGHT * (mode === 'slide' ? SLIDE_HEIGHT / STAND_HEIGHT : 1);
@@ -3333,6 +3680,7 @@ function createGame(idx) {
       if (playerBox.intersectsBox(itemBox)) {
         pickup.visible = false;
         const type = pickup.userData.type;
+        sfx.power();
         if (type === 'magnet') magnetTimer = POWERUP_DURATION;
         else if (type === 'boost') boostTimer = POWERUP_DURATION;
         else if (type === 'flight') {
@@ -3366,6 +3714,7 @@ function createGame(idx) {
         coin.userData.isAirCoin = false;
         coinCount += 1;
         score += 10;
+        sfx.coin();
         updateCoinUI();
       } else if (coin.position.z > 10) {
         coin.visible = false;
@@ -3410,7 +3759,8 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type) => { distToJunction = d; nextJType = type || null; }, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    applyLook,
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
@@ -3450,6 +3800,7 @@ const startOverlay = makeOverlay(`
   <div style="${TITLE_STYLE}">ZONGO RUN</div>
   <button id="btn-start" style="${BTN_STYLE}">▶ START</button>
   <button id="btn-2p" style="${BTN_P2_STYLE}">👥 2 PLAYERS</button>
+  <button id="btn-shop" style="${BTN2_STYLE}">🛍 Shop · ₵ <span id="shop-cedis">0</span></button>
   <div style="${HINT_STYLE}">
     <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
     <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
@@ -3478,6 +3829,14 @@ pauseBtn.setAttribute('aria-label', 'Pause');
 pauseBtn.style.cssText =
   'position:fixed;top:12px;right:14px;z-index:20;display:none;width:46px;height:46px;font-size:22px;color:#fff;background:rgba(20,28,38,.75);border:2px solid rgba(255,255,255,.5);border-radius:12px;cursor:pointer;';
 document.body.appendChild(pauseBtn);
+// sound on/off (also the N key); remembered between visits
+const muteBtn = document.createElement('button');
+const showMute = () => { muteBtn.textContent = isMuted() ? '🔇' : '🔊'; muteBtn.setAttribute('aria-label', isMuted() ? 'Sound off' : 'Sound on'); };
+muteBtn.style.cssText = pauseBtn.style.cssText.replace('right:14px', 'right:68px').replace('display:none', 'display:block');
+showMute();
+muteBtn.addEventListener('click', (e) => { e.stopPropagation(); unlock(); toggleMute(); showMute(); });
+muteBtn.addEventListener('touchend', (e) => e.stopPropagation());
+document.body.appendChild(muteBtn);
 
 // line between the two halves in 2-player mode
 const divider = document.createElement('div');
@@ -3512,7 +3871,7 @@ function setRect(g, x, y, w, h, cssTop) {
 function layout() {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
   renderer.setSize(W, H);
 
   if (mode === 2) {
@@ -3531,6 +3890,7 @@ function layout() {
 }
 
 function startGame(players = mode) {
+  unlock();
   mode = players;
   if (mode === 2 && !games[1]) {
     games[1] = createGame(1);
@@ -3565,6 +3925,7 @@ function goToMenu() {
 function pauseGame() {
   if (appState !== 'playing') return;
   appState = 'paused';
+  windLevel(0);
   pauseOverlay.style.display = 'flex';
   pauseBtn.style.display = 'none';
 }
@@ -3604,6 +3965,8 @@ function showOverOverlay() {
 
 function onGameOver(g) {
   const r = g.getResult();
+  addCedis(r.coins);                                   // the cedis you picked up go in your wallet for the shop
+  showCedis();
 
   if (mode === 1) {
     lastRunWasBest = r.score > bestScore;
@@ -3640,6 +4003,12 @@ function onGameOver(g) {
 startOverlay.addEventListener('click', () => {
   if (appState === 'menu') startGame(1);
 });
+const showCedis = () => (document.getElementById('shop-cedis').textContent = getCedis());
+showCedis();
+document.getElementById('btn-shop').addEventListener('click', (e) => {
+  e.stopPropagation();
+  openShop(() => { games.forEach((g) => g.applyLook()); showCedis(); });
+});
 document.getElementById('btn-2p').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(2);
@@ -3660,6 +4029,8 @@ pauseBtn.addEventListener('touchend', (e) => e.stopPropagation());
 /* ---------- Keyboard ---------- */
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (document.getElementById('shop-panel')) return;     // the shop is open: Enter and Space are for its buttons
+  if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
     if (k === ' ' || k === 'Enter' || k === '1') startGame(1);
