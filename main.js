@@ -1405,6 +1405,11 @@ function createGame(idx) {
     [[0x2f7d4a, -0.35], [0xd63a2f, 0.35]].forEach(([shirt, side], i) => {
       const c = makeFigure(res, { M_hair: 0x111111, M_shirt: shirt, M_pants: 0x333333, M_shoes: 0xdddddd }, ['Taunt', 'Idle', 'idle']);
       if (c.act.run) c.act.run.time = i * 0.21;
+      const fly = (res.gltf.animations || []).find((a) => a.name === 'Fly');
+      if (fly) c.act.fly = c.m.clipAction(fly);
+      c.handle = makeHandle();
+      c.handle.visible = false;
+      scene.add(c.handle);
       chasers.push(Object.assign(c, { side }));
     });
   }
@@ -1608,8 +1613,8 @@ function createGame(idx) {
         const back = runTime - c.z / Math.max(runSpeed, 1);
         let p = trail[0] || { x: 0, y: 0, mode: 'run' };
         for (let k = trail.length - 1; k >= 0; k--) if (trail[k].t <= back) { p = trail[k]; break; }
-        c.g.position.set(p.x + c.side * 0.5, p.y, c.z);
-        chaserPlay(c, p.mode === 'jump' ? 'jump' : p.mode === 'slide' ? 'slide' : 'run');
+        c.g.position.set(p.zip ? p.x : p.x + c.side * 0.5, p.y, c.z);   // on the rope they hang right under it, like you did
+        chaserPlay(c, p.zip ? 'fly' : p.mode === 'jump' ? 'jump' : p.mode === 'slide' ? 'slide' : 'run');
         if (forestHold) {                       // they won't follow you in: they stop at the edge of the forest and stare
           const ez = Math.max(pieceGroup.position.z + 1.2 + i * 0.7, 1 + i * 0.7);
           c.g.position.set(c.side * 1.4, 0, ez);
@@ -1617,6 +1622,9 @@ function createGame(idx) {
           chaserPlay(c, 'idle');
         }
       }
+      const onRope = !ending && !forestHold && c.g.visible && c.cur === c.act.fly && !!c.act.fly;
+      c.handle.visible = onRope;
+      if (onRope) c.handle.position.set(c.g.position.x, c.g.position.y + 2.35, c.g.position.z);
       if (c.act.run) c.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
       c.m.update(delta);
     });
@@ -2810,11 +2818,7 @@ function createGame(idx) {
     rope.position.copy(A).add(B).multiplyScalar(0.5);
     rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
     pieceGroup.add(rope);
-    const handle = new THREE.Group();
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.07, 0.07), vMat(0xc0392b));
-    bar.position.y = -0.35;
-    handle.add(bar, new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.35, 0.03), ropeMat));
-    handle.children[1].position.y = -0.17;
+    const handle = makeHandle();
     pieceGroup.add(handle);
     Object.assign(piece, { A, B, handle });
     handle.position.set(0, A.y, A.z - 0.6);
@@ -2822,6 +2826,14 @@ function createGame(idx) {
       const lz = -3 - c * (gap / 6);
       pieceCoin(0, ropeY(lz) - 1.4, lz);
     }
+  }
+  function makeHandle() {                            // a zipline handle: a red bar on a short strap
+    const handle = new THREE.Group();
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.07, 0.07), vMat(0xc0392b));
+    bar.position.y = -0.35;
+    handle.add(bar, new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.35, 0.03), ropeMat));
+    handle.children[1].position.y = -0.17;
+    return handle;
   }
   function ropeY(localZ) {
     return piece.A.y + ((piece.B.y - piece.A.y) * (piece.A.z - localZ)) / (piece.A.z - piece.B.z);
@@ -3582,7 +3594,7 @@ function createGame(idx) {
     if (stumbleTimer > 0 && mode === 'run' && actions.stumble) mode = 'stumble';
     updateThrow(delta);
     if (throwT > 0 && mode === 'run') mode = throwKind;
-    trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode });
+    trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode, zip: zipping });
     while (trail.length && trail[0].t < runTime - 3) trail.shift();
     if (clipDriven) {
       playAction(mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
