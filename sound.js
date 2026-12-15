@@ -86,6 +86,7 @@ export const sfx = {
   stumble: () => ctx && (tone(140, 60, now(), 0.25, 0.6, 'sine'), hiss(now(), 0.25, 0.15, 900, 'lowpass')),
   crash: () => ctx && (tone(120, 30, now(), 0.6, 0.9, 'sawtooth'), hiss(now(), 0.5, 0.6, 1500, 'lowpass')),
   splash: () => ctx && hiss(now(), 0.45, 0.45, 1200, 'bandpass'),
+  creak: () => ctx && (tone(190, 120, now(), 0.35, 0.12, 'sawtooth'), hiss(now(), 0.3, 0.06, 500, 'lowpass')),   // an old plank taking your weight
   snap: () => ctx && (tone(900, 300, now(), 0.06, 0.25, 'square'), hiss(now(), 0.2, 0.08, 3000)),
   poof: () => ctx && hiss(now(), 0.3, 0.25, 600, 'lowpass'),
   whistle: () => { if (!ctx) return; for (let i = 0; i < 2; i++) { tone(2600, 2500, now() + i * 0.28, 0.22, 0.12, 'sine'); tone(2900, 2850, now() + i * 0.28, 0.22, 0.06, 'sine'); } },
