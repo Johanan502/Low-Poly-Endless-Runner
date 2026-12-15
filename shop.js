@@ -51,7 +51,7 @@ export function addCedis(n) { cedis += n; save('zongo_cedis', cedis); }
 export function openShop(onChange) {
   const panel = document.createElement('div');
   panel.id = 'shop-panel';                         // main.js ignores the game's keys while this is open
-  panel.style.cssText = 'position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.78);font-family:system-ui,sans-serif;color:#fff;';
+  panel.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.78);font-family:system-ui,sans-serif;color:#fff;';
   panel.addEventListener('click', (e) => { e.stopPropagation(); if (e.target === panel) close(); });
   panel.addEventListener('touchend', (e) => e.stopPropagation());
   const close = () => { panel.remove(); window.removeEventListener('keydown', onKey, true); };

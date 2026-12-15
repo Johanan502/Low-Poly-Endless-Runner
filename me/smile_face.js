@@ -12,8 +12,8 @@
 //   smile.update();             // or smile.set(0..1) to drive the smile yourself
 import * as THREE from 'three';
 
-export const FACE_LAYERS = { Tongue: 'face_4.png', Blink: 'face_5.png', Scared: 'face_6.png',
-  Determined: 'face_7.png', Ouch: 'face_8.png', Wink: 'face_9.png' };
+export const FACE_LAYERS = { Tongue: 'face_4.webp', Blink: 'face_5.webp', Scared: 'face_6.webp',
+  Determined: 'face_7.webp', Ouch: 'face_8.webp', Wink: 'face_9.webp' };
 
 export function setupSmileFace(root, faceUrls, layerUrls = {}) {
   let head = null;

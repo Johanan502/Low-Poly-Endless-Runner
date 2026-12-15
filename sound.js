@@ -2,6 +2,14 @@
 // a talking-drum beat that speeds up with you, short effects, and spoken street calls.
 let ctx = null, master = null, noise = null, wind = null, lastTick = -1, nextStep = 0, step = 0, bpm = 110;
 let muted = localStorage.getItem('zongo-muted') === '1';
+// the player's settings, each on its own: the music (the drum beat) and the sound effects (with the voices)
+let musicOn = localStorage.getItem('zongo-music') !== '0', sfxOn = localStorage.getItem('zongo-sfx') !== '0';
+export const soundSettings = () => ({ music: musicOn, sfx: sfxOn });
+export function setMusic(on) { musicOn = on; localStorage.setItem('zongo-music', on ? '1' : '0'); }
+export function setSfx(on) {
+  sfxOn = on; localStorage.setItem('zongo-sfx', on ? '1' : '0');
+  if (!on) { if (wind && ctx) wind.gain.setTargetAtTime(0, ctx.currentTime, 0.05); if (window.speechSynthesis) speechSynthesis.cancel(); }
+}
 let lastSay = 0;
 
 // Browsers only let audio start from a click or key press: startGame calls this.
@@ -42,7 +50,7 @@ const DRUM = { 0: [150, 95], 3: [120, 170], 6: [150, 100], 8: [140, 90], 10: [11
 const BELL = [0, 3, 6, 8, 10, 12, 14];
 const KICK = [0, 8];
 function schedule() {
-  if (!ctx || ctx.currentTime - lastTick > 0.2) { nextStep = 0; return; }
+  if (!ctx || !musicOn || ctx.currentTime - lastTick > 0.2) { nextStep = 0; return; }
   if (nextStep < ctx.currentTime) nextStep = ctx.currentTime + 0.05;
   while (nextStep < ctx.currentTime + 0.12) {
     const t = nextStep, s = step % 16;
@@ -86,12 +94,15 @@ export const sfx = {
   stumble: () => ctx && (tone(140, 60, now(), 0.25, 0.6, 'sine'), hiss(now(), 0.25, 0.15, 900, 'lowpass')),
   crash: () => ctx && (tone(120, 30, now(), 0.6, 0.9, 'sawtooth'), hiss(now(), 0.5, 0.6, 1500, 'lowpass')),
   splash: () => ctx && hiss(now(), 0.45, 0.45, 1200, 'bandpass'),
+  creak: () => ctx && (tone(190, 120, now(), 0.35, 0.12, 'sawtooth'), hiss(now(), 0.3, 0.06, 500, 'lowpass')),   // an old plank taking your weight
   snap: () => ctx && (tone(900, 300, now(), 0.06, 0.25, 'square'), hiss(now(), 0.2, 0.08, 3000)),
   poof: () => ctx && hiss(now(), 0.3, 0.25, 600, 'lowpass'),
   whistle: () => { if (!ctx) return; for (let i = 0; i < 2; i++) { tone(2600, 2500, now() + i * 0.28, 0.22, 0.12, 'sine'); tone(2900, 2850, now() + i * 0.28, 0.22, 0.06, 'sine'); } },
   growl: () => ctx && (tone(70, 45, now(), 1.2, 0.6, 'sawtooth'), hiss(now(), 0.3, 1.2, 400, 'lowpass')),
   honk: () => ctx && (tone(415, 415, now(), 0.35, 0.18, 'square'), tone(523, 523, now(), 0.35, 0.12, 'square'))
 };
+for (const k of Object.keys(sfx)) { const play = sfx[k]; sfx[k] = () => sfxOn && play(); }   // effects off: every one is silent
+
 // paraglider wind: a soft rush whose level follows how open the wing is (0..1)
 export function windLevel(k) {
   if (!ctx) return;
@@ -104,12 +115,12 @@ export function windLevel(k) {
     src.connect(f).connect(wind).connect(master);
     src.start();
   }
-  wind.gain.setTargetAtTime(k * 0.35, ctx.currentTime, 0.1);
+  wind.gain.setTargetAtTime(sfxOn ? k * 0.35 : 0, ctx.currentTime, 0.1);
 }
 
 // a street call, spoken by the browser's own voice if it has one; at most one every 6 s
 export function say(text) {
-  if (muted || !ctx || !window.speechSynthesis || performance.now() - lastSay < 6000) return;
+  if (muted || !sfxOn || !ctx || !window.speechSynthesis || performance.now() - lastSay < 6000) return;
   lastSay = performance.now();
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 1.15; u.pitch = 1.1; u.volume = 0.7;

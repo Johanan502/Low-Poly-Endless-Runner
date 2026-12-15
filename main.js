@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say, soundSettings, setMusic, setSfx } from './sound.js';
 import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
 /* =====================================================================
@@ -1028,11 +1028,21 @@ function createGame(idx) {
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
     if (piece && piece.kind === 'flood' && Math.abs(x) < 4.4) floor = Math.max(floor, slideY(pieceGroup.position.z - z));
-    if (piece && piece.kind === 'roofs' && Math.abs(x) < 4.4) {
+    if (piece && piece.kind === 'roofs' && Math.abs(x - LANES[piece.lane]) < 1.3) {
       const zs = pieceGroup.position.z, d = zs - z;             // how far into the set piece
       if (d >= 0 && d <= RAMP_B) floor = Math.max(floor, (ROOF_B * d) / RAMP_B);
       // a roof only holds you if you're up there: from the ground its wall is in the way
       if (y > ROOF_B - 0.4) for (const b of piece.blocks) if (z <= zs + b.z0 + 0.05 && z >= zs + b.z1 - 0.05) floor = Math.max(floor, ROOF_B);
+    }
+    if (piece && piece.kind === 'balcony') {
+      const d = pieceGroup.position.z - z, ex = LANES[piece.lane], bx = piece.bx;
+      const between = Math.min(ex, bx) - 0.4 <= x && x <= Math.max(ex, bx) + 0.4;
+      if (Math.abs(x - ex) < 0.95 && d >= 0 && d <= BAL_RAMP) floor = Math.max(floor, (BAL_H * d) / BAL_RAMP);   // the plank ramp
+      if (between && d > BAL_RAMP - 0.2 && d <= BAL_RAMP + 3 && y > BAL_H - 0.5) floor = Math.max(floor, BAL_H);   // its top carries you out
+      if (onBalcony && d >= BAL_RAMP && d <= piece.deckEnd && !piece.cracks.some((c) => c.snapped && Math.abs(d - c.d) < 0.9)) floor = Math.max(floor, BAL_H);
+      for (const b of piece.bridges) {                // the plank across from a trotro roof
+        if (Math.abs(d - b.d) < 2.4 && between && y > 1.5) floor = Math.max(floor, ROOF_Y + ((BAL_H - ROOF_Y) * Math.min(1, Math.abs(x - ex) / Math.abs(bx - ex))));
+      }
     }
     return floor;
   }
@@ -1046,6 +1056,16 @@ function createGame(idx) {
   }
   function shift(lane) {
     if (!playing || zipping) return;
+    if (piece && piece.kind === 'balcony') {
+      const outward = Math.sign(lane - currentLane) === piece.side;
+      if (onBalcony && !outward) { onBalcony = false; return; }          // step off the edge: down to the street (or a trotro roof)
+      // up on a trotro roof beside a plank: swiping out walks the plank onto the balcony
+      const d = pieceGroup.position.z;
+      if (!onBalcony && outward && currentLane === piece.lane && playerRoot.position.y > 1.8 && piece.bridges.some((b) => Math.abs(d - b.d) < 2.6)) {
+        onBalcony = true;
+        return;
+      }
+    }
     if (lane < 0 || lane > 2) {                       // already in the edge lane: you run into the side of the street
       if (flightTimer > 0 || boostTimer > 0) return;
       bumpT = 0.15; bumpDir = lane < 0 ? -1 : 1;
@@ -1387,7 +1407,7 @@ function createGame(idx) {
       }
       h.g.position.x = h.x;
       // running into her: a stumble, her goods go flying (you can jump over the pan)
-      if (playing && h.state !== 'hit' && h.state !== 'wait' && Math.abs(z) < 0.55 && Math.abs(playerRoot.position.x - h.x) < 0.75 && playerRoot.position.y < 2.0 && flightTimer <= 0) {
+      if (playing && h.state !== 'hit' && h.state !== 'wait' && z - step < 0.55 && z > -0.55 && Math.abs(playerRoot.position.x - h.x) < 0.75 && playerRoot.position.y < 2.0 && flightTimer <= 0) {
         hitHawker(h);
       }
       h.m.update(delta);
@@ -1405,6 +1425,11 @@ function createGame(idx) {
     [[0x2f7d4a, -0.35], [0xd63a2f, 0.35]].forEach(([shirt, side], i) => {
       const c = makeFigure(res, { M_hair: 0x111111, M_shirt: shirt, M_pants: 0x333333, M_shoes: 0xdddddd }, ['Taunt', 'Idle', 'idle']);
       if (c.act.run) c.act.run.time = i * 0.21;
+      const fly = (res.gltf.animations || []).find((a) => a.name === 'Fly');
+      if (fly) c.act.fly = c.m.clipAction(fly);
+      c.handle = makeHandle();
+      c.handle.visible = false;
+      scene.add(c.handle);
       chasers.push(Object.assign(c, { side }));
     });
   }
@@ -1446,6 +1471,15 @@ function createGame(idx) {
     SP.podium = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.4, 14), vMat(0xf2c230));
     SP.podium.visible = false; scene.add(SP.podium);
     // the kayayo: a head porter with a big basin of goods
+    // the balcony's people: an auntie with a bucket at her door, and a child at a window
+    SP.auntie = specialFigure(res, { M_hair: 0x111111, M_shirt: 0x7b2cbf, M_pants: 0x7b2cbf, M_shoes: 0x6b4226 });
+    const bucket = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.15, 0.3, 10), vMat(0x1d70b8));
+    bucket.position.set(0.35, 1.0, 0.2); SP.auntie.g.add(bucket);
+    SP.auntie.bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture('Ei! Water!', true), depthTest: false }));
+    SP.auntie.bubble.scale.set(3.2, 0.8, 1); SP.auntie.bubble.position.set(0, STAND_HEIGHT + 1.2, 0); SP.auntie.bubble.renderOrder = 10;
+    SP.auntie.g.add(SP.auntie.bubble);
+    SP.child = specialFigure(res, { M_hair: 0x111111, M_shirt: 0xf2c230, M_pants: 0x1d3557, M_shoes: 0xdddddd });
+    SP.child.g.scale.setScalar(0.62);
     SP.kayayo = specialFigure(res, { M_hair: 0x111111, M_shirt: 0x2a9d8f, M_pants: 0xe9c46a, M_shoes: 0x6b4226 });
     const basin = new THREE.Group();
     basin.add(new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.38, 0.28, 16), vMat(0xb8bcc2, { metalness: 0.5, roughness: 0.4 })));
@@ -1608,8 +1642,8 @@ function createGame(idx) {
         const back = runTime - c.z / Math.max(runSpeed, 1);
         let p = trail[0] || { x: 0, y: 0, mode: 'run' };
         for (let k = trail.length - 1; k >= 0; k--) if (trail[k].t <= back) { p = trail[k]; break; }
-        c.g.position.set(p.x + c.side * 0.5, p.y, c.z);
-        chaserPlay(c, p.mode === 'jump' ? 'jump' : p.mode === 'slide' ? 'slide' : 'run');
+        c.g.position.set(p.zip ? p.x : p.x + c.side * 0.5, p.y, c.z);   // on the rope they hang right under it, like you did
+        chaserPlay(c, p.zip ? 'fly' : p.mode === 'jump' ? 'jump' : p.mode === 'slide' ? 'slide' : 'run');
         if (forestHold) {                       // they won't follow you in: they stop at the edge of the forest and stare
           const ez = Math.max(pieceGroup.position.z + 1.2 + i * 0.7, 1 + i * 0.7);
           c.g.position.set(c.side * 1.4, 0, ez);
@@ -1617,6 +1651,9 @@ function createGame(idx) {
           chaserPlay(c, 'idle');
         }
       }
+      const onRope = !ending && !forestHold && c.g.visible && c.cur === c.act.fly && !!c.act.fly;
+      c.handle.visible = onRope;
+      if (onRope) c.handle.position.set(c.g.position.x, c.g.position.y + 2.35, c.g.position.z);
       if (c.act.run) c.act.run.timeScale = actions.run ? actions.run.timeScale : 1;
       c.m.update(delta);
     });
@@ -1736,7 +1773,7 @@ function createGame(idx) {
       res.gltf.scene.traverse((o) => { if (o.isMesh && o.material && o.material.name === 'M_shirt') { runnerShirt = o.material; shirtColour = o.material.color.clone(); } });
       applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
-      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
+      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.webp', './me/face_2.webp', './me/face_3.webp'], layers);
     } catch (err) { console.warn('Face setup skipped:', err); }
     return res;
   }
@@ -1783,6 +1820,10 @@ function createGame(idx) {
             catapult.position.y -= 0.05;
             hand.attach(catapult);
           }
+        }
+        for (const [k, n] of [['dodgeL', 'DodgeLeft'], ['dodgeR', 'DodgeRight']]) {   // leaning into a junction turn
+          const c = exact(n);
+          if (c) { actions[k] = mixer.clipAction(c); actions[k].setLoop(THREE.LoopOnce, 1); actions[k].clampWhenFinished = true; }
         }
         for (const [k, n] of [['stumble', 'Stumble'], ['crash', 'Crash']]) {
           const c = exact(n);
@@ -1988,7 +2029,10 @@ function createGame(idx) {
   function startTurn(sgn) {
     judgeWarden(sgn);
     endSpecial();
-    turn = { sgn, t: 0, shift: 0, arm: junction.arms.find((a) => a.userData.sgn === sgn) };
+    // quicker at speed, so a fast corner doesn't feel like it's dragging
+    turn = { sgn, t: 0, shift: 0, dur: THREE.MathUtils.clamp((TURN_TIME * 16) / runSpeed, 0.28, TURN_TIME), arm: junction.arms.find((a) => a.userData.sgn === sgn) };
+    const lean = actions[sgn > 0 ? 'dodgeL' : 'dodgeR'];
+    if (lean) lean.timeScale = lean.getClip().duration / turn.dur;
     // lateral place in the new street: how far the junction's centre was from you, held to the lanes
     turn.xTarget = THREE.MathUtils.clamp(sgn * junction.J.position.z, LANES[0], LANES[2]);
     turn.zTarget = junction.J.position.z - sgn * turn.xTarget;      // where to stand (world z) to be at xTarget
@@ -1996,8 +2040,14 @@ function createGame(idx) {
   }
   function tryTurn(sgn) {
     if (!junction || turn || !playing) return false;
-    if (junction.J.position.z < -TURN_EARLY) return false;          // not at the corner yet: a normal lane change
     if (junction.type === 'L' && sgn !== junction.open) return false; // that way is the corner's wall: a lane change (or the side)
+    const zj = junction.J.position.z;
+    if (zj < -TURN_EARLY) {
+      // a little early (under half a second away): keep it as the turn and take it at the corner; earlier still, a lane change
+      if (zj < -TURN_EARLY - runSpeed * 0.45) return false;
+      junction.pending = sgn;
+      return true;
+    }
     startTurn(sgn);
     return true;
   }
@@ -2014,6 +2064,7 @@ function createGame(idx) {
     for (const c of coins) if (c.visible && !c.userData.isAirCoin && inside(c.position.z)) c.visible = false;
     for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
     for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
+    if (junction.pending && zj >= -TURN_EARLY) { startTurn(junction.pending); return; }
     if (X && zj > WALL_AT) {                                         // straight over the crossroads
       judgeWarden(0);
       clearJunction();
@@ -2024,7 +2075,9 @@ function createGame(idx) {
   // per frame while swinging round the corner: the world is held, only the run carries on, along the new street
   function updateTurn(delta, step) {
     turn.t += delta;
-    const u = Math.min(1, turn.t / TURN_TIME), e = u * u * (3 - 2 * u), phi = turn.sgn * e * Math.PI / 2;
+    const u = Math.min(1, turn.t / turn.dur), e = u * u * (3 - 2 * u), phi = turn.sgn * e * Math.PI / 2;
+    // the camera trails your body round the corner (smootherstep lags, then catches up) and swings out wide, banking in
+    const ec = u * u * u * (u * (6 * u - 15) + 10), cphi = turn.sgn * ec * Math.PI / 2, arc = Math.sin(Math.PI * u);
     turn.shift += turn.sgn * step;
     roadPool.forEach((c) => (c.position.x = turn.shift));
     placeArms(turn.shift);
@@ -2035,9 +2088,10 @@ function createGame(idx) {
     const pivot = turn.arm.localToWorld(new THREE.Vector3(0, 0, pl.z)).multiplyScalar(e);
     pivot.y = 0;
     const flightLift = playerRoot.position.y * 0.65;
-    camera.position.set(0, BASE_CAM_Y + flightLift, 8).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi).add(pivot);
+    camera.position.set(-turn.sgn * 1.4 * arc, BASE_CAM_Y + flightLift, 8).applyAxisAngle(THREE.Object3D.DEFAULT_UP, cphi).add(pivot);
     camLookTarget.set(0, BASE_LOOK_Y + flightLift * 0.85, -5).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi).add(pivot);
     camera.lookAt(camLookTarget);
+    camera.rotateZ(turn.sgn * 0.1 * arc);
     chasers.forEach((c) => {                    // the boys come round the corner behind you
       _v.subVectors(c.g.position, playerRoot.position).setY(0).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi);
       c.g.position.set(playerRoot.position.x + _v.x, c.g.position.y, playerRoot.position.z + _v.z);
@@ -2267,13 +2321,16 @@ function createGame(idx) {
       spawnVehicle('trotro', lane, z, 0, k === 0);
       if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
       if (k === n - 1) break;
-      const gap = Math.random() < 0.35 ? WIDE_GAP : SHORT_GAP;
-      if (gap === WIDE_GAP) {                         // cedis arc over a gap you have to jump
-        for (const [dz, dy] of [[-0.6, 1.3], [-1.5, 1.7], [-2.4, 1.3]]) {
+      // the faster you run, the more of the gaps are real jumps, and the wider they get
+      const fast = THREE.MathUtils.clamp((runSpeed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
+      const wide = Math.random() < 0.35 + 0.45 * fast, gap = wide ? WIDE_GAP + 3 * fast : SHORT_GAP;
+      if (wide) {                                     // cedis arc over a gap you have to jump
+        for (const [f, dy] of [[0.2, 1.3], [0.5, 1.7], [0.8, 1.3]]) {
+          const dz = -f * gap;
           const coin = coins.find((c) => !c.visible);
           if (!coin) break;
           coin.userData.isAirCoin = false;
-          coin.position.set(LANES[lane], ROOF_Y + dy, z - 2.4 + dz);
+          coin.position.set(LANES[lane], ROOF_Y + dy, z - 2.4 + dz);   // z - 2.4 is the back of this bus
           coin.visible = true;
         }
       }
@@ -2328,6 +2385,10 @@ function createGame(idx) {
 
   // One wave = 1 (sometimes 2) blocked lanes + a coin row in a free lane.
   function spawnWave(zPos) {
+    if (piece && piece.lane !== undefined && zPos > pieceGroup.position.z - piece.len - 6) {   // beside the rooftops or balcony: one street lane blocked
+      spawnObstacle(pickRandom([0, 1, 2].filter((l) => l !== piece.lane)), zPos);
+      return;
+    }
     const order = [0, 1, 2].sort(() => Math.random() - 0.5);
     if (trafficLane < 0 && playing && Math.random() < 0.22 + currentTierIndex * 0.06) trafficLane = Math.floor(Math.random() * 3);
     if (trafficLane >= 0) order.push(order.splice(order.indexOf(trafficLane), 1)[0]);   // never block the traffic lane
@@ -2691,7 +2752,9 @@ function createGame(idx) {
 
   /* ---------- Set pieces: a flooded street, a zipline over a gutter, rooftops ---------- */
   const ROOF_B = 3.0, RAMP_B = 6;
-  const PIECES = ['flood', 'zipline', 'roofs', 'forest'];
+  const BAL_H = 2.4, BAL_RAMP = 7, BAL_LEN = 150;    // the balcony: deck height, the plank ramp up to it, its length
+  let onBalcony = false;
+  const PIECES = ['flood', 'zipline', 'roofs', 'forest', 'balcony'];
   const pieceGroup = new THREE.Group();          // the piece's own props, moving with the road; local z 0 is where it starts
   scene.add(pieceGroup);
   let piece = null, distToPiece = 300, lastKind = null, nextKind = null, inFlood = false, zipping = false;
@@ -2810,11 +2873,7 @@ function createGame(idx) {
     rope.position.copy(A).add(B).multiplyScalar(0.5);
     rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), B.clone().sub(A).normalize());
     pieceGroup.add(rope);
-    const handle = new THREE.Group();
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.07, 0.07), vMat(0xc0392b));
-    bar.position.y = -0.35;
-    handle.add(bar, new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.35, 0.03), ropeMat));
-    handle.children[1].position.y = -0.17;
+    const handle = makeHandle();
     pieceGroup.add(handle);
     Object.assign(piece, { A, B, handle });
     handle.position.set(0, A.y, A.z - 0.6);
@@ -2823,40 +2882,195 @@ function createGame(idx) {
       pieceCoin(0, ropeY(lz) - 1.4, lz);
     }
   }
+  function makeHandle() {                            // a zipline handle: a red bar on a short strap
+    const handle = new THREE.Group();
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.07, 0.07), vMat(0xc0392b));
+    bar.position.y = -0.35;
+    handle.add(bar, new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.35, 0.03), ropeMat));
+    handle.children[1].position.y = -0.17;
+    return handle;
+  }
   function ropeY(localZ) {
     return piece.A.y + ((piece.B.y - piece.A.y) * (piece.A.z - localZ)) / (piece.A.z - piece.B.z);
   }
+  // the rooftop shortcut: a row of houses along one side lane, with a ramp up in that lane; the other lanes stay street
   function buildRoofs() {
+    const side = Math.random() < 0.5 ? -1 : 1, rx = LANES[side < 0 ? 0 : 2];
+    const hx = side * 3.825, hw = 5.35;                 // the houses run from the road (x = ±1.15) out past the kerb
+    Object.assign(piece, { side, lane: side < 0 ? 0 : 2 });
     const slope = Math.hypot(RAMP_B, ROOF_B);
-    const ramp = pbox(8.4, 0.2, slope, woodMat, 0, ROOF_B / 2, -RAMP_B / 2);
+    const ramp = pbox(2.6, 0.2, slope, woodMat, rx, ROOF_B / 2, -RAMP_B / 2);
     ramp.rotation.x = Math.atan2(ROOF_B, RAMP_B);
     let z = -RAMP_B, gap = 0;
     const n = 4 + (Math.random() < 0.5 ? 1 : 0);
     for (let i = 0; i < n; i++) {
       const len = 10 + Math.random() * 8;
-      pbox(8.6, ROOF_B, len, WALLS[(i + Math.floor(Math.random() * 6)) % 6], 0, ROOF_B / 2, z - len / 2);
-      pbox(8.8, 0.14, len + 0.2, roofMat, 0, ROOF_B + 0.02, z - len / 2);
-      [-1, 1].forEach((side) => {
-        pbox(0.2, 0.4, len, roofMat, side * 4.3, ROOF_B + 0.2, z - len / 2);            // low wall along the edge
-        for (let wz = z - 2; wz > z - len + 1.5; wz -= 3.2) {                          // windows down the side
-          pbox(0.06, 0.9, 1.1, windowMat, side * 4.32, ROOF_B * 0.55, wz);
-        }
-      });
-      if (Math.random() < 0.7) {                                                        // a black polytank off the lanes
+      pbox(hw, ROOF_B, len, WALLS[(i + Math.floor(Math.random() * 6)) % 6], hx, ROOF_B / 2, z - len / 2);
+      pbox(hw + 0.2, 0.14, len + 0.2, roofMat, hx, ROOF_B + 0.02, z - len / 2);
+      pbox(0.2, 0.4, len, roofMat, side * 6.4, ROOF_B + 0.2, z - len / 2);                // low wall along the far edge
+      for (let wz = z - 2; wz > z - len + 1.5; wz -= 3.2) {                              // windows facing the street
+        pbox(0.06, 0.9, 1.1, windowMat, side * 1.13, ROOF_B * 0.55, wz);
+      }
+      if (Math.random() < 0.7) {                                                        // a black polytank off your lane
         const t = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.1, 14), tankMat);
-        t.position.set((Math.random() < 0.5 ? -1 : 1) * 3.75, ROOF_B + 0.62, z - 2 - Math.random() * (len - 4));
+        t.position.set(side * 5.3, ROOF_B + 0.62, z - 2 - Math.random() * (len - 4));
         pieceGroup.add(t);
       }
       piece.blocks.push({ z0: z, z1: z - len });
-      const lane = Math.floor(Math.random() * 3);
-      for (let c = 0; c < 3; c++) pieceCoin(LANES[lane], ROOF_B + 0.9, z - 3 - c * 2.5);
+      for (let c = 0; c < 4; c++) pieceCoin(rx, ROOF_B + 0.9, z - 2.5 - c * 2.2);      // the shortcut pays better than the street
       gap = 2.4 + Math.random() * 1.2;
-      if (i < n - 1) pieceCoin(LANES[lane], ROOF_B + 1.7, z - len - gap / 2);   // a coin over each gap, for the brave
+      if (i < n - 1) pieceCoin(rx, ROOF_B + 1.7, z - len - gap / 2);   // a coin over each gap, for the brave
       z -= len + gap;
     }
     piece.len = -(z + gap);
     const pw = pureWaters.find((p) => !p.visible);
-    if (pw) { pw.position.set(LANES[Math.floor(Math.random() * 3)], ROOF_B + 0.9, pieceGroup.position.z + piece.blocks[1].z0 - 4); pw.visible = true; }
+    if (pw) { pw.position.set(rx, ROOF_B + 0.9, pieceGroup.position.z + piece.blocks[1].z0 - 4); pw.visible = true; }
+  }
+  // the street's own houses, poles and props on one side make way for a set piece built there
+  function hideSide(side, near, far) {
+    for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) {
+      const wz = a.parent.position.z + a.position.z;
+      a.visible = !(a.userData.side === side && wz < near && wz > far);
+    }
+  }
+
+  /* ---------- The balcony: a plank up to a wooden walkway along the house fronts ---------- */
+  function buildBalcony() {
+    const s = Math.random() < 0.5 ? -1 : 1, ex = LANES[s < 0 ? 0 : 2], bx = s * 4.6, end = BAL_LEN - 4;
+    Object.assign(piece, { side: s, lane: s < 0 ? 0 : 2, bx, deckEnd: end, len: BAL_LEN, cracks: [], bridges: [], hz: [] });
+    // the plank ramp, up from the edge lane, and the landing at its top that reaches out to the deck
+    const slope = Math.hypot(BAL_RAMP, BAL_H);
+    const ramp = pbox(1.3, 0.12, slope, woodMat, ex, BAL_H / 2, -BAL_RAMP / 2);
+    ramp.rotation.x = Math.atan2(BAL_H, BAL_RAMP);
+    pbox(Math.abs(bx - ex) + 1.4, 0.14, 3, woodMat, (ex + bx) / 2, BAL_H - 0.07, -BAL_RAMP - 1.5);
+    // the house fronts behind, two storeys, windows on both floors and a door onto the balcony
+    for (let z = 2, i = 0; z > -BAL_LEN; i++) {
+      const len = 10 + Math.random() * 6;
+      pbox(3, 6.2, len, WALLS[(i * 5 + 2) % 6], s * 7.45, 3.1, z - len / 2);
+      pbox(3.3, 0.2, len + 0.1, roofMat, s * 7.45, 6.3, z - len / 2);
+      for (let wz = z - 2; wz > z - len + 1.5; wz -= 3.4) {
+        pbox(0.06, 0.9, 1.1, windowMat, s * 5.94, 1.3, wz);
+        pbox(0.06, wz % 2 ? 1.8 : 0.9, 1, windowMat, s * 5.94, BAL_H + (wz % 2 ? 0.9 : 1.2), wz);
+      }
+      z -= len;
+    }
+    // the deck, with old cracked planks between some of the houses
+    const crackAt = [24, 66, 88, 128];   // hazards about 12 m apart, so a jump at the starting speed lands clear
+    let from = BAL_RAMP;
+    for (const d of [...crackAt, end + 0.9]) {
+      pbox(2.3, 0.14, d - 0.9 - from, woodMat, s * 4.75, BAL_H - 0.07, -(from + d - 0.9) / 2);
+      if (d < end) {
+        const m = pbox(2.3, 0.1, 1.8, vMat(0x4a3423), s * 4.75, BAL_H - 0.06, -d);   // darker, split down the middle
+        const split = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.02, 0.06), vMat(0x111111));
+        split.position.y = 0.06; m.add(split);
+        piece.cracks.push({ d, m, snapped: false, creaked: false, fall: 0 });
+      }
+      from = d + 0.9;
+    }
+    for (let d = BAL_RAMP + 1; d < end; d += 3) {                    // posts under the deck, and the rail on the house side
+      pbox(0.16, BAL_H, 0.16, woodMat, s * 3.75, BAL_H / 2, -d);
+      pbox(0.16, BAL_H, 0.16, woodMat, s * 5.75, BAL_H / 2, -d);
+    }
+    pbox(0.08, 0.08, end - BAL_RAMP, woodMat, s * 5.85, BAL_H + 0.9, -(end + BAL_RAMP) / 2);
+    // two parked trotros in the edge lane, each with a plank across from its roof
+    for (const d of [45, 100]) {
+      const wz = pieceGroup.position.z - d;
+      if (!spawnVehicle('trotro', piece.lane, wz, 0)) continue;
+      const v = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === wz && o.position.x === ex);
+      if (!v) continue;
+      v.userData.ramp.visible = true;
+      v.userData.pieceOwned = true;
+      for (const dz of [-1.6, -0.55, 0.55, 1.6]) {
+        const pl = pbox(Math.abs(bx - ex) + 0.6, 0.08, 0.9, woodMat, (ex + bx) / 2, (ROOF_Y + BAL_H) / 2 + 0.02, -d + dz);
+        pl.rotation.z = s * Math.atan2(BAL_H - ROOF_Y, Math.abs(bx - ex));
+      }
+      piece.bridges.push({ d });
+    }
+    // things on the deck
+    const add = (type, d, m) => piece.hz.push({ type, d, m, hit: false });
+    for (const d of [36, 108]) {                                       // a washing line: slide under the cloths
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.03, 0.03), ropeMat));
+      g.children[0].position.y = 2.2;
+      [0xe63946, 0xf1faee, 0x1d70b8, 0xf2c230].forEach((c, k) => {
+        const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.05, 0.05), vMat(c));
+        cloth.position.set(-0.85 + k * 0.57, 1.65, 0); g.add(cloth);
+      });
+      g.position.set(s * 4.75, BAL_H, -d); pieceGroup.add(g); add('laundry', d, g);
+    }
+    for (const d of [56]) {                                       // a coal pot and flower pots: jump them
+      const g = new THREE.Group();
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.22, 0.45, 10), vMat(0x2b2b2b));
+      pot.position.set(0, 0.22, 0); g.add(pot);
+      const coals = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.05, 10), new THREE.MeshBasicMaterial({ color: 0xff5a1f }));
+      coals.position.y = 0.46; g.add(coals);
+      for (const ox of [-0.65, 0.65]) {
+        const fp = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.15, 0.35, 8), vMat(0xb5532b));
+        fp.position.set(ox, 0.17, 0.1); g.add(fp);
+        const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.25, 0), vMat(0x2f7d32, { flatShading: true }));
+        leaves.position.set(ox, 0.5, 0.1); g.add(leaves);
+      }
+      g.position.set(bx, BAL_H, -d); pieceGroup.add(g); add('pot', d, g);
+    }
+    {                                                                 // a dog asleep across the planks: jump it
+      const g = new THREE.Group(), fur = vMat(0xc49a6c);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.32, 0.36), fur); body.position.y = 0.16; g.add(body);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.26, 0.3), fur); head.position.set(0.55, 0.18, 0.05); g.add(head);
+      const ear = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.1), vMat(0x7a5a3a)); ear.position.set(0.55, 0.34, 0.12); g.add(ear);
+      g.position.set(bx, BAL_H, -78); pieceGroup.add(g); add('dog', 78, g);
+    }
+    {                                                                 // an auntie at her door with a bucket of water: slide under it
+      const sheet = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.9, 0.5), new THREE.MeshBasicMaterial({ color: 0x9ad7ff, transparent: true, opacity: 0.6 }));
+      sheet.position.set(s * 4.6, BAL_H + 1.45, -118); sheet.visible = false; pieceGroup.add(sheet); add('auntie', 118, sheet);
+    }
+    add('child', 136, null);                                          // a child holding a hand out: a high five
+    {                                                                 // a stash of cedis near the end, and a power-up
+      const sack = new THREE.Mesh(new THREE.SphereGeometry(0.42, 10, 8), vMat(0xa47c48));
+      sack.scale.set(1, 0.8, 1); sack.position.set(bx, BAL_H + 0.34, -141); pieceGroup.add(sack); add('stash', 141, sack);
+      const p = pickRandom(powerUps.filter((q) => !q.visible));
+      if (p) { p.position.set(bx, BAL_H + 1.25, pieceGroup.position.z - 137); p.visible = true; p.userData.pieceOwned = true; }
+    }
+    for (let d = 12; d < end - 10; d += 9) if (!crackAt.some((c) => Math.abs(c - d) < 3)) for (let k = 0; k < 3; k++) pieceCoin(bx, BAL_H + 0.9, -d - k * 1.6);
+  }
+  function updateBalcony(delta, zs, x, y) {
+    const on = onBalcony && Math.abs(x - piece.bx) < 0.8;
+    // up the plank ramp: its top carries you out onto the deck
+    if (!onBalcony && !piece.boarded && currentLane === piece.lane && y > BAL_H - 0.3 && zs >= BAL_RAMP - 0.2 && zs <= BAL_RAMP + 3) { onBalcony = true; piece.boarded = true; }
+    if (onBalcony && zs > piece.deckEnd) { onBalcony = false; }                        // the end of the deck: back down to the street
+    for (const c of piece.cracks) {
+      const dz = zs - c.d;
+      if (c.snapped) { if (c.fall < 1.2) { c.fall += delta; c.m.position.y -= 6 * c.fall * delta; c.m.rotation.x += 3 * delta; } continue; }
+      if (dz > -6 && dz < 0) c.m.position.y = BAL_H - 0.06 - 0.12 * (1 + dz / 6);   // it sags as you come
+      if (on && !c.creaked && dz > -6) { c.creaked = true; sfx.creak(); }
+      if (on && Math.abs(dz) < 0.9 && y <= BAL_H + 0.05 && !isJumping && playing) {   // stood on it: it gives way
+        c.snapped = true; sfx.snap(); onBalcony = false; toast('The plank broke!'); stumble();
+      }
+    }
+    const A = SP.auntie, C = SP.child;
+    for (const h of piece.hz) {
+      const dz = zs - h.d, here = on && Math.abs(dz) < 0.7 && playing;
+      if (h.type === 'laundry' && here && !h.hit && !isSliding) { h.hit = true; toast('Tangled in the washing!'); stumble(); }
+      if ((h.type === 'pot' || h.type === 'dog') && here && !h.hit && y < BAL_H + 0.55) {
+        h.hit = true; stumble();
+        if (h.type === 'dog') { h.m.rotation.z = -0.5; h.m.position.y += 0.2; toast('Woof! The dog is up'); } else toast('Mind the coal pot!');
+      }
+      if (h.type === 'auntie' && A) {
+        A.g.visible = dz > -60 && dz < 8;
+        A.g.position.set(piece.side * 5.45, BAL_H, -h.d + zs);
+        A.bubble.visible = dz > -32 && dz < -4;
+        if (!h.thrown && dz > -9) { h.thrown = true; h.m.visible = true; sfx.splash(); }
+        if (h.m.visible) h.m.scale.y = Math.min(1, h.m.scale.y + delta * 6);
+        if (here && h.thrown && !h.hit && !isSliding) { h.hit = true; toast('Splash! Auntie got you'); stumble(); }
+      }
+      if (h.type === 'child' && C) {
+        C.g.visible = dz > -60 && dz < 8;
+        C.g.position.set(piece.side * 5.4, BAL_H, -h.d + zs);
+        if (here && !h.hit) { h.hit = true; coinCount += 10; updateCoinUI(); sfx.coin(); toast('High five! +10 cedis'); }
+      }
+      if (h.type === 'stash' && here && !h.hit) { h.hit = true; h.m.visible = false; coinCount += 50; score += 500; updateCoinUI(); sfx.power(); toast('A hidden stash! +50 cedis'); }
+    }
+    for (const f of [A, C]) if (f && f.g.visible) { f.g.rotation.y = piece.side * 0.75 * Math.PI; chaserPlay(f, 'idle'); f.m.update(delta); }
+    hideSide(piece.side, zs + 4, zs - piece.len - 4);
   }
   function startPiece(kind) {
     kind = kind || pickRandom(PIECES.filter((k) => k !== lastKind && (k !== 'forest' || distance > 500)));
@@ -2866,11 +3080,17 @@ function createGame(idx) {
     if (kind === 'flood') buildFlood();
     else if (kind === 'zipline') buildZipline();
     else if (kind === 'roofs') buildRoofs();
+    else if (kind === 'balcony') buildBalcony();
     else buildForest();
-    toast(kind === 'flood' ? 'Up the hill, then surf the drain down!' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? 'Ramp ahead: up on the rooftops!' : 'The dark forest... nobody goes in there');
+    toast(kind === 'flood' ? 'Up the hill, then surf the drain down!' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? `Rooftop shortcut on the ${piece.side < 0 ? 'left' : 'right'}: take the ramp!` : kind === 'balcony' ? `Wooden balcony on the ${piece.side < 0 ? 'left' : 'right'}: up the plank!` : 'The dark forest... nobody goes in there');
   }
   function clearPiece() {
     if (piece && piece.kind === 'forest') endForest();
+    if (piece && piece.side) for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) a.visible = true;
+    onBalcony = false;
+    obstacles.forEach((o) => delete o.userData.pieceOwned);
+    powerUps.forEach((p) => delete p.userData.pieceOwned);
+    if (SP.auntie) SP.auntie.g.visible = SP.child.g.visible = false;
     pieceGroup.traverse((o) => o.geometry && o.geometry.dispose());
     pieceGroup.clear();
     piece = null;
@@ -2886,9 +3106,11 @@ function createGame(idx) {
     const zs = (pieceGroup.position.z += step), x = playerRoot.position.x, y = playerRoot.position.y;
     // nothing else on the road inside the piece
     const near = zs + 3, far = zs - piece.len - 3, inside = (z) => z < near && z > far;
-    for (const o of obstacles) if (o.visible && inside(o.position.z)) o.visible = false;
+    // (a set piece along one side, the rooftops or the balcony, leaves the other lanes to the street)
+    const sideLane = piece.lane !== undefined ? LANES[piece.lane] : null;
+    for (const o of obstacles) if (o.visible && !o.userData.pieceOwned && inside(o.position.z) && (sideLane === null || Math.abs(o.position.x - sideLane) < 1)) o.visible = false;
     for (const c of coins) if (c.visible && !c.userData.piece && !c.userData.isAirCoin && inside(c.position.z)) c.visible = false;
-    for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
+    for (const p of powerUps) if (p.visible && !p.userData.pieceOwned && inside(p.position.z)) p.visible = false;
     for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
 
     if (piece.kind === 'flood') {
@@ -2935,10 +3157,21 @@ function createGame(idx) {
       }
     } else if (piece.kind === 'forest') {
       updateForest(delta, step, zs);
+    } else if (piece.kind === 'balcony') {
+      updateBalcony(delta, zs, x, y);
     } else {
-      for (const b of piece.blocks) {                         // the wall of a building you didn't get up onto
-        if (zs + b.z0 > -0.3 && zs + b.z1 < 0.3 && y < ROOF_B - 0.3 && flightTimer <= 0 && playing) { caught = false; endGame(); }
+      const atWall = piece.blocks.some((b) => zs + b.z0 > -0.3 && zs + b.z1 < 0.3);
+      if (currentLane === piece.lane && atWall && y < ROOF_B - 0.3 && flightTimer <= 0 && playing) {
+        currentLane = 1;                                      // missed a gap, or stepped into the wall: bounced onto the street
+        toast('Off the roof!');
+        stumble();
       }
+      const last = piece.blocks[piece.blocks.length - 1];
+      if (!piece.done && zs + last.z1 > 0) {
+        piece.done = true;
+        if (currentLane === piece.lane && y > ROOF_B - 0.5 && playing) { score += 250; heatTimer = 0; sfx.power(); toast('Shortcut! +250, you lost them'); }
+      }
+      hideSide(piece.side, zs + 4, zs - piece.len - 4);   // the houses on the street's side make way for the rooftop row
     }
     if (zs - piece.len > 14) {
       clearPiece();
@@ -3505,7 +3738,7 @@ function createGame(idx) {
     if (distToPiece <= 0 && !piece && !junction && !turn && !district) { startPiece(nextKind); nextKind = null; }
     updateDistrict(step);
     distToNextWave -= step;
-    if (distToNextWave <= 0 && !(piece && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece
+    if (distToNextWave <= 0 && !(piece && piece.lane === undefined && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece, but the street beside the rooftops or balcony keeps its
       spawnWave(-75);
       distToNextWave = 21 + runSpeed * 0.55;
     }
@@ -3530,7 +3763,7 @@ function createGame(idx) {
     }
 
     // --- lane change / lean ---
-    const targetX = LANES[currentLane];
+    const targetX = onBalcony && piece && piece.kind === 'balcony' ? piece.bx : LANES[currentLane];
     const prevX = playerRoot.position.x;
     if (!turn) playerRoot.position.x += (targetX - playerRoot.position.x) * 16 * delta;
     if (bumpT > 0) { bumpT -= delta; playerRoot.position.x = targetX + bumpDir * 0.35 * Math.sin(Math.PI * Math.max(0, bumpT) / 0.15); }
@@ -3582,10 +3815,10 @@ function createGame(idx) {
     if (stumbleTimer > 0 && mode === 'run' && actions.stumble) mode = 'stumble';
     updateThrow(delta);
     if (throwT > 0 && mode === 'run') mode = throwKind;
-    trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode });
+    trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode, zip: zipping });
     while (trail.length && trail[0].t < runTime - 3) trail.shift();
     if (clipDriven) {
-      playAction(mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
+      playAction(turn && mode === 'run' ? (turn.sgn > 0 ? 'dodgeL' : 'dodgeR') : mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
       if (actions.run) actions.run.timeScale = THREE.MathUtils.clamp(runSpeed / 12, 0.8, 3.0);
       // flying with the Fly clip: tip the whole body forward so the overhead fists lead, superhero style
       updateGlider(delta, mode === 'glide');
@@ -3611,6 +3844,9 @@ function createGame(idx) {
     const flightLift = playerRoot.position.y * (piece && piece.kind === 'flood' && pieceGroup.position.z > 0 ? 1 : 0.65);
     camera.position.y += (BASE_CAM_Y + flightLift - camera.position.y) * 6 * delta;
     camLookTarget.y += (BASE_LOOK_Y + flightLift * 0.85 - camLookTarget.y) * 6 * delta;
+    const camSide = onBalcony && piece && piece.kind === 'balcony' ? piece.bx : 0;   // up on the balcony the camera leans out over the street toward you
+    camera.position.x += (camSide * 0.55 - camera.position.x) * 3 * delta;
+    camLookTarget.x += (camSide * 0.7 - camLookTarget.x) * 3 * delta;
     camera.lookAt(camLookTarget);
     camRoll += (slideBank * 0.35 - camRoll) * 4 * delta;              // the camera tips a little with you on the waterslide
     camera.rotateZ(camRoll);
@@ -3645,6 +3881,7 @@ function createGame(idx) {
         const lb = obs.userData.localBox;
         itemBox.min.set(obs.position.x + lb.min.x + 0.1, obs.position.y + lb.min.y + 0.1, obs.position.z + lb.min.z + 0.1);
         itemBox.max.set(obs.position.x + lb.max.x - 0.1, obs.position.y + lb.max.y - 0.1, obs.position.z + lb.max.z - 0.1);
+        itemBox.min.z -= step + (obs.userData.speed || 0) * delta;   // the stretch it covered this frame: at top speed a thin one could skip right past you
 
         // on top of a trotro (or on its way up the ramp, which leads onto the roof) its body can't hit you
         const clearedByJump = obs.userData.vehicle === 'trotro'
@@ -3672,7 +3909,7 @@ function createGame(idx) {
       if (!pickup.visible) continue;
       pickup.position.z += step;
       pickup.rotation.y += 3.2 * delta;
-      pickup.position.y = 1.25 + Math.sin(clock.elapsedTime * 5 + pickup.position.z) * 0.14;
+      pickup.position.y = (pickup.userData.pieceOwned ? BAL_H : 0) + 1.25 + Math.sin(clock.elapsedTime * 5 + pickup.position.z) * 0.14;   // the balcony's one floats over the deck
 
       itemBox.setFromObject(pickup);
       itemBox.expandByScalar(0.25);
@@ -3760,7 +3997,7 @@ function createGame(idx) {
     isOver: () => over,
     getResult: () => result,
     applyLook,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setDistance: (v) => (distance = v), turnT: () => turn && turn.dur, onBalcony: () => onBalcony, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
@@ -3801,6 +4038,7 @@ const startOverlay = makeOverlay(`
   <button id="btn-start" style="${BTN_STYLE}">▶ START</button>
   <button id="btn-2p" style="${BTN_P2_STYLE}">👥 2 PLAYERS</button>
   <button id="btn-shop" style="${BTN2_STYLE}">🛍 Shop · ₵ <span id="shop-cedis">0</span></button>
+  <button id="btn-settings" style="${BTN2_STYLE}">⚙ Settings</button>
   <div style="${HINT_STYLE}">
     <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
     <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
@@ -3812,6 +4050,7 @@ const pauseOverlay = makeOverlay(`
   <div style="${TITLE_STYLE}">PAUSED</div>
   <button id="btn-resume" style="${BTN_STYLE}">▶ RESUME</button>
   <button id="btn-pause-restart" style="${BTN2_STYLE}">↻ Restart</button>
+  <button id="btn-pause-settings" style="${BTN2_STYLE}">⚙ Settings</button>
   <button id="btn-pause-menu" style="${BTN2_STYLE}">⌂ Menu</button>
 `);
 
@@ -4009,6 +4248,32 @@ document.getElementById('btn-shop').addEventListener('click', (e) => {
   e.stopPropagation();
   openShop(() => { games.forEach((g) => g.applyLook()); showCedis(); });
 });
+// settings: music and sound effects, each on or off, remembered in this browser
+function openSettings() {
+  const st = soundSettings();
+  const panel = document.createElement('div');
+  panel.id = 'settings-panel';
+  panel.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.78);font-family:system-ui,sans-serif;color:#fff;';
+  const row = (id, label, hint, on) => `<label style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.12);cursor:pointer">
+      <span><b>${label}</b><br><span style="font-size:13px;opacity:.7">${hint}</span></span>
+      <input id="${id}" type="checkbox" ${on ? 'checked' : ''} style="width:22px;height:22px;accent-color:#ffd166;cursor:pointer"></label>`;
+  panel.innerHTML = `<div role="dialog" aria-label="Settings" style="background:#1b2430;border-radius:16px;padding:22px 26px;width:min(380px,92vw);box-shadow:0 10px 30px rgba(0,0,0,.5)">
+    <b style="font-size:24px">Settings</b>
+    ${row('set-music', 'Music', 'The drum beat while you run', st.music)}
+    ${row('set-sfx', 'Sound effects', 'Coins, jumps, crashes, and the street voices', st.sfx)}
+    <button id="settings-close" style="margin-top:18px;width:100%;font-size:16px;font-weight:700;padding:10px;border-radius:12px;border:2px solid rgba(255,255,255,.5);background:transparent;color:#fff;cursor:pointer">Done</button></div>`;
+  const close = () => { panel.remove(); window.removeEventListener('keydown', onKey, true); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close(); } };
+  window.addEventListener('keydown', onKey, true);
+  panel.addEventListener('click', (e) => { e.stopPropagation(); if (e.target === panel) close(); });
+  panel.addEventListener('touchend', (e) => e.stopPropagation());
+  document.body.appendChild(panel);
+  panel.querySelector('#set-music').onchange = (e) => setMusic(e.target.checked);
+  panel.querySelector('#set-sfx').onchange = (e) => { setSfx(e.target.checked); if (e.target.checked) { unlock(); sfx.coin(); } };   // a blip so you hear it's back
+  panel.querySelector('#settings-close').onclick = close;
+  panel.querySelector('#set-music').focus();
+}
+for (const id of ['btn-settings', 'btn-pause-settings']) document.getElementById(id).addEventListener('click', (e) => { e.stopPropagation(); openSettings(); });
 document.getElementById('btn-2p').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(2);
@@ -4029,7 +4294,7 @@ pauseBtn.addEventListener('touchend', (e) => e.stopPropagation());
 /* ---------- Keyboard ---------- */
 window.addEventListener('keydown', (e) => {
   const k = e.key;
-  if (document.getElementById('shop-panel')) return;     // the shop is open: Enter and Space are for its buttons
+  if (document.getElementById('shop-panel') || document.getElementById('settings-panel')) return;     // a panel is open: Enter and Space are for its buttons
   if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
