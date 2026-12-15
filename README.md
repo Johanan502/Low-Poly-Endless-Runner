@@ -59,6 +59,13 @@ On a phone, swipe.
 - **Set pieces.** Every few hundred metres the street changes:
   - **Waterslide**: run up a hill, then surf a storm drain down the other side as it bends left and right. Dodge the floating crates; the coins show the free lane.
   - **Open gutter**: jump just before it to grab the zipline handle and ride across. Miss it and you're in the gutter.
+  - **Balcony**: a wooden walkway along the house fronts on one side, above the street. Get up by the plank ramp in the edge lane, or from a parked trotro's roof: swipe outward to cross the plank. Up there:
+    - old cracked planks snap if you land on them: jump them;
+    - slide under the washing, and jump the coal pot and the sleeping dog;
+    - an auntie throws a bucket of water out of her door: slide under it;
+    - a child holds out a hand for a high five (+10 cedis);
+    - there's a hidden stash (+50 cedis) and a power-up near the end.
+    Swipe inward to drop back down to the street at any time.
   - **Rooftop shortcut**: a row of houses along one side lane, with a ramp up. It's optional: stay on the street if you like. Up top there are more cedis, and if you make it to the end on the roofs you get +250 and lose the chasers. Miss a gap (or step into the wall from the street) and you're bounced back onto the street with a stumble.
   - **The dark forest** (after 500 m): the boys stop at the edge and won't follow you in. Inside it's dark, you find a catapult, and mmoatia (forest imps from Akan folklore) run at you: shoot them or jump them. At the end the Sasabonsam hangs from the trees and stamps at your lane (watch for the red ring). Hit it 12 times and it flees. Get hurt twice in a row in the forest and you're done.
 - **Loading.** A thin bar across the top shows the models downloading. After the first visit they're kept on the device by a service worker (`sw.js`), so the game starts much faster next time; updated models show up one visit later. Phones render at a 1.5× pixel ratio instead of 2× for smoother frames.
