@@ -95,6 +95,16 @@ try {
   bestScore = 0;
 }
 
+// a repeatable random sequence: the 2-player race builds both players' streets from one seed, so they match
+function seededRandom(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const RACE_SEED = 502;   // the 2-player course: the same street every race
 function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
@@ -991,6 +1001,11 @@ function createGame(idx) {
   let powerUpCooldown = FIRST_POWERUP_AT;
   let airCoinSpawnTimer = 0;
   let distToNextWave = 30;
+  // 2-player race: the street comes from one seed and each wave from the distance it's due at, never from how
+  // either player is doing, so both players run the same course. rand is only for what builds that course.
+  let race = false, rand = Math.random, waveD = 0, rival = null, rivalFig = null, blockT = 0;
+  const pick = (a) => a[Math.floor(rand() * a.length)];
+  const courseSpeed = () => (race ? Math.min(MAX_SPEED, BASE_SPEED + waveD * SPEED_RAMP) : runSpeed);
 
   /* ---------- Player ---------- */
   const playerRoot = new THREE.Group();
@@ -1067,6 +1082,12 @@ function createGame(idx) {
         onBalcony = true;
         return;
       }
+    }
+    // in a race, stepping into the lane your rival is in beside you: you shove them across, or bounce off if they can't go
+    const rv = race && rival && rival.isPlaying() && lane >= 0 && lane <= 2 ? rival.pose() : null;
+    if (rv && rv.lane === lane && Math.abs(rv.dist - distance) < 1.2 && Math.abs(rv.y - playerRoot.position.y) < 1.2 && !rival.shove(lane - currentLane)) {
+      bumpT = 0.15; bumpDir = lane - currentLane;
+      return;
     }
     if (lane < 0 || lane > 2) {                       // already in the edge lane: you run into the side of the street
       if (flightTimer > 0 || boostTimer > 0) return;
@@ -1434,6 +1455,40 @@ function createGame(idx) {
       scene.add(c.handle);
       chasers.push(Object.assign(c, { side }));
     });
+    // in a race, the other player's runner: plain colours (blue for player 2, yellow for player 1) and a name tag
+    rivalFig = makeFigure(res, { M_hair: 0x111111, M_shirt: idx === 0 ? 0x3a86ff : 0xffd166, M_pants: 0x1d3557, M_shoes: 0xdddddd }, ['Idle', 'idle']);
+    const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture(`Player ${idx === 0 ? 2 : 1}`), depthTest: false }));
+    tag.scale.set(2.6, 0.65, 1); tag.position.set(0, STAND_HEIGHT + 0.9, 0); tag.renderOrder = 10;
+    rivalFig.g.add(tag);
+  }
+  function updateRival(delta) {
+    if (blockT > 0) blockT -= delta;
+    if (!rivalFig) return;
+    const r = race && rival && rival.isPlaying() ? rival.pose() : null;
+    const dz = r ? distance - r.dist : 0;                 // ahead of you is further up the road (negative z)
+    rivalFig.g.visible = !!r && dz > -90 && dz < 12;
+    if (!rivalFig.g.visible) return;
+    rivalFig.g.position.set(r.x, r.y, dz);
+    chaserPlay(rivalFig, r.jumping ? 'jump' : r.sliding ? 'slide' : 'run');
+    rivalFig.m.update(delta);
+  }
+  // pushed across by your rival: into the next lane if it's clear, otherwise you hit the wall or what's there and stumble
+  function shove(dir) {
+    if (!playing) return true;
+    const to = currentLane + dir;
+    if (to >= 0 && to <= 2 && !laneBlocked(to)) { currentLane = to; toast('Shoved!'); return true; }
+    bumpT = 0.15; bumpDir = dir;
+    toast('Shoved into the side!');
+    stumble();
+    return false;
+  }
+  // ran into the back of your rival: you lose speed, they keep theirs
+  function block() {
+    if (!playing || blockT > 0) return;
+    blockT = 0.8;
+    runSpeed *= 0.6;
+    sfx.stumble();
+    toast('Blocked!');
   }
 
 
@@ -2137,9 +2192,10 @@ function createGame(idx) {
       if (templates.length === 0) return;
 
       const lastBySide = { '-1': -1, '1': -1 };
+      const rnd = seededRandom(11);   // the same houses in the same places in both halves of a 2-player race
       buildingSlots.forEach((anchor) => {
         const side = anchor.userData.side;
-        let i = Math.floor(Math.random() * templates.length);
+        let i = Math.floor(rnd() * templates.length);
         if (templates.length > 1 && i === lastBySide[side]) i = (i + 1) % templates.length;
         lastBySide[side] = i;
 
@@ -2187,8 +2243,9 @@ function createGame(idx) {
       if (templates.length === 0) return;
 
       let lastIdx = -1;
+      const rnd = seededRandom(12);   // the same side props in both halves of a 2-player race
       sidePropSlots.forEach((anchor) => {
-        let i = Math.floor(Math.random() * templates.length);
+        let i = Math.floor(rnd() * templates.length);
         if (templates.length > 1 && i === lastIdx) i = (i + 1) % templates.length;
         lastIdx = i;
         const t = templates[i];
@@ -2287,7 +2344,7 @@ function createGame(idx) {
   });
 
   function randomPowerUpGap() {
-    return POWERUP_GAP_MIN + Math.random() * (POWERUP_GAP_MAX - POWERUP_GAP_MIN);
+    return POWERUP_GAP_MIN + rand() * (POWERUP_GAP_MAX - POWERUP_GAP_MIN);
   }
 
   function spawnAirCoinRow() {
@@ -2304,33 +2361,33 @@ function createGame(idx) {
 
   function spawnObstacle(lane, zPos) {
     // now and then a parked trotro instead of a barrier or bin
-    const r = Math.random();
+    const r = rand();
     if (r < 0.14 && spawnConvoy(lane, zPos - 1.5)) return;
     if (r < 0.24 && spawnVehicle('trotro', lane, zPos - 1.5, 0)) return;
     const free = obstacles.filter((o) => !o.visible && !o.userData.vehicle);
     if (free.length === 0) return;
-    const obs = pickRandom(free);
+    const obs = pick(free);
     obs.position.set(LANES[lane], obs.userData.groundY || 0, zPos);
     obs.visible = true;
   }
   // a row of 2-4 parked trotros nose to tail, a ramp up the first: short gaps you run across, wide ones you jump
   const SHORT_GAP = 0.8, WIDE_GAP = 3.0;
   function spawnConvoy(lane, zPos) {
-    const n = 2 + Math.floor(Math.random() * 3);
+    const n = 2 + Math.floor(rand() * 3);
     if (vehicles.filter((o) => !o.visible && o.userData.vehicle === 'trotro').length < n) return false;
     let z = zPos, gapBefore = 0, bigBefore = false;
     for (let k = 0; k < n; k++) {
       spawnVehicle('trotro', lane, z, 0, k === 0);
       const bus = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]);
       if (bus) { bus.userData.gapBefore = gapBefore; bus.userData.bigGap = bigBefore; }
-      if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
+      if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && rand() < 0.85) first.userData.ramp.visible = true; }
       if (k === n - 1) break;
       // the faster you run, the more of the gaps are real jumps, and the wider they get
-      const fast = THREE.MathUtils.clamp((runSpeed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
+      const fast = THREE.MathUtils.clamp((courseSpeed() - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
       // a wide gap is at least a quarter second of running, so walking off drops you ~0.7 m: below the next roof.
       // half of them are big (40-80% wider): miss a big one and it's a crash, a smaller one a stumble
-      const wide = Math.random() < 0.35 + 0.45 * fast, big = Math.random() < 0.5;
-      const gap = wide ? Math.max(WIDE_GAP, runSpeed * 0.24) * (big ? 1.4 + 0.4 * Math.random() : 1 + 0.15 * Math.random()) : SHORT_GAP;
+      const wide = rand() < 0.35 + 0.45 * fast, big = rand() < 0.5;
+      const gap = wide ? Math.max(WIDE_GAP, courseSpeed() * 0.24) * (big ? 1.4 + 0.4 * rand() : 1 + 0.15 * rand()) : SHORT_GAP;
       if (wide) {                                     // cedis arc over a gap you have to jump
         for (const [f, dy] of [[0.2, 1.3], [0.5, 1.7], [0.8, 1.3]]) {
           const dz = -f * gap;
@@ -2356,7 +2413,7 @@ function createGame(idx) {
     v.userData.gapBefore = 0; v.userData.bigGap = false;
     v.visible = true;
     if (v.userData.ramp) {
-      v.userData.ramp.visible = speed === 0 && rampOk && Math.random() < 0.6;
+      v.userData.ramp.visible = speed === 0 && rampOk && rand() < 0.6;
       // cedis along the roof (and up the ramp) of parked trotros
       if (speed === 0) {
         const spots = [-1.6, 0, 1.6].map((dz) => [zPos + dz, ROOF_Y + 0.9]);
@@ -2398,16 +2455,16 @@ function createGame(idx) {
       spawnObstacle(pickRandom([0, 1, 2].filter((l) => l !== piece.lane)), zPos);
       return;
     }
-    const order = [0, 1, 2].sort(() => Math.random() - 0.5);
-    if (trafficLane < 0 && playing && Math.random() < 0.22 + currentTierIndex * 0.06) trafficLane = Math.floor(Math.random() * 3);
+    const order = [0, 1, 2].sort(() => rand() - 0.5);
+    if (!race && trafficLane < 0 && playing && Math.random() < 0.22 + currentTierIndex * 0.06) trafficLane = Math.floor(Math.random() * 3);
     if (trafficLane >= 0) order.push(order.splice(order.indexOf(trafficLane), 1)[0]);   // never block the traffic lane
     const chanceTwo = currentTierIndex === 0 ? 0.3 : currentTierIndex === 1 ? 0.5 : 0.65;
-    const twoBlocked = trafficLane < 0 && Math.random() < chanceTwo;
+    const twoBlocked = trafficLane < 0 && rand() < chanceTwo;
     const blockCount = twoBlocked ? 2 : 1;
     for (let b = 0; b < blockCount; b++) spawnObstacle(order[b], zPos);
     const safeLane = order[blockCount];
     if (trafficLane >= 0) trySpawnOncoming();
-    else if (playing && Math.random() < 0.3 + currentTierIndex * 0.05 + (district && district.kind === 'market' ? 0.35 : 0)) spawnHawker(zPos + 11 + runSpeed * 0.27);
+    else if (!race && playing && Math.random() < 0.3 + currentTierIndex * 0.05 + (district && district.kind === 'market' ? 0.35 : 0)) spawnHawker(zPos + 11 + runSpeed * 0.27);
 
     if (flightTimer <= 0) {
       for (let c = 0; c < 5; c++) {
@@ -2420,18 +2477,19 @@ function createGame(idx) {
       }
     }
 
-    if (Math.random() < 0.22) {
+    if (rand() < 0.22) {
       const pw = pureWaters.find((p) => !p.visible);
       if (pw) { pw.position.set(LANES[safeLane], 1.0, zPos + 3); pw.visible = true; }
     }
 
     const anyPickupVisible = powerUps.some((p) => p.visible);
     const anyPowerActive = magnetTimer > 0 || boostTimer > 0 || flightTimer > 0;
-    if (powerUpCooldown <= 0 && !anyPickupVisible && !anyPowerActive) {
-      const candidate = pickRandom(powerUps);
+    // in a race the power-ups come at set distances, the same for both players, whatever either is carrying
+    if (race ? waveD >= powerUpCooldown : powerUpCooldown <= 0 && !anyPickupVisible && !anyPowerActive) {
+      const candidate = pick(powerUps);
       candidate.position.set(LANES[safeLane], 1.25, zPos + 17);
       candidate.visible = true;
-      powerUpCooldown = randomPowerUpGap();
+      powerUpCooldown = (race ? waveD : 0) + randomPowerUpGap();
     }
   }
 
@@ -2729,12 +2787,19 @@ function createGame(idx) {
     powerUps.forEach((p) => (p.visible = false));
 
     // First wave comes in at a fair distance, then the spawner takes over
+    waveD = 0;
+    if (rivalFig) rivalFig.g.visible = false;
+    blockT = 0;
     spawnWave(-45);
     distToNextWave = 30;
   }
 
-  function start() {
+  function start(isRace = false) {
+    race = isRace;
+    rand = race ? seededRandom(RACE_SEED) : Math.random;
     reset();
+    if (race) distToJunction = distToPiece = distToDistrict = Infinity;   // the race course: one long street, no turns, set pieces or districts
+    if (race) { currentLane = idx === 0 ? 0 : 2; playerRoot.position.x = LANES[currentLane]; }   // side by side at the start, not on top of each other
     playing = true;
     if (clipDriven) playAction('run');
   }
@@ -3736,7 +3801,7 @@ function createGame(idx) {
 
     // power-up cooldown only runs while nothing is active or waiting on the road
     const pickupOnRoad = powerUps.some((p) => p.visible);
-    if (!pickupOnRoad && magnetTimer <= 0 && boostTimer <= 0 && flightTimer <= 0) {
+    if (!race && !pickupOnRoad && magnetTimer <= 0 && boostTimer <= 0 && flightTimer <= 0) {
       powerUpCooldown -= step;
     }
 
@@ -3748,8 +3813,9 @@ function createGame(idx) {
     updateDistrict(step);
     distToNextWave -= step;
     if (distToNextWave <= 0 && !(piece && piece.lane === undefined && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece, but the street beside the rooftops or balcony keeps its
-      spawnWave(-75);
-      distToNextWave = 21 + runSpeed * 0.55;
+      waveD = distance + distToNextWave;                    // the distance this wave was due at
+      spawnWave(race ? -75 - distToNextWave - step : -75);   // in a race, placed as if it came exactly on time (it moves on by step below)
+      distToNextWave = (race ? distToNextWave : 0) + 21 + courseSpeed() * 0.55;
     }
 
     // --- speed lines + FOV ---
@@ -3840,6 +3906,7 @@ function createGame(idx) {
       updateProceduralPose(delta, mode === 'slide' && !useSquashForSlide ? 'slide' : mode);
     }
     updateChasers(delta, false);
+    updateRival(delta);
     updateHawkers(delta, step);
     if (hud.heatEl) hud.heatEl.style.display = heatTimer > 0 ? 'block' : 'none';
     playerVisual.rotation.x = leanX;
@@ -3998,6 +4065,11 @@ function createGame(idx) {
 
   const api = {
     idx,
+    pose: () => ({ dist: distance, x: playerRoot.position.x, y: playerRoot.position.y, lane: currentLane, jumping: isJumping, sliding: isSliding }),
+    setRival: (r) => (rival = r),
+    shove,
+    block,
+    toast: (t) => toast(t),
     scene,
     camera,
     hud,
@@ -4146,7 +4218,10 @@ function startGame(players = mode) {
   if (games[1]) games[1].keymap = KEYS_ARROWS;
 
   layout();
-  activeGames().forEach((g) => g.start());
+  activeGames().forEach((g) => g.start(mode === 2));
+  games[0].setRival(mode === 2 ? games[1] : null);
+  if (games[1]) games[1].setRival(mode === 2 ? games[0] : null);
+  raceWinner = null;
 
   appState = 'playing';
   document.body.classList.remove('menu');   // the score box shows during a run, not behind the start menu
@@ -4198,11 +4273,8 @@ function showOverOverlay() {
   } else {
     const a = games[0].getResult();
     const b = games[1].getResult();
-    title.textContent = 'GAME OVER';
-    const winner =
-      a.score === b.score
-        ? '🤝 It\'s a draw!'
-        : `🏆 Player ${a.score > b.score ? 1 : 2} wins!`;
+    title.textContent = 'RACE OVER';
+    const winner = raceWinner ? `🏆 Player ${raceWinner.idx + 1} wins!` : '🤝 It\'s a draw!';   // both crashed at once
     stats.innerHTML =
       `Player 1: ${a.score} &nbsp;🪙 ${a.coins}<br>` +
       `Player 2: ${b.score} &nbsp;🪙 ${b.coins}<br>` +
@@ -4211,6 +4283,14 @@ function showOverOverlay() {
   overOverlay.style.display = 'flex';
 }
 
+let raceWinner = null;   // in a race: the last one still running
+// in a race, running into the back of your rival blocks you
+function bumpRacers() {
+  const [a, b] = games;
+  if (!a.isPlaying() || !b.isPlaying()) return;
+  const p = a.pose(), q = b.pose();
+  if (Math.abs(p.dist - q.dist) < 0.8 && Math.abs(p.x - q.x) < 0.8 && Math.abs(p.y - q.y) < 1) (p.dist < q.dist ? a : b).block();
+}
 function onGameOver(g) {
   const r = g.getResult();
   addCedis(r.coins);                                   // the cedis you picked up go in your wallet for the shop
@@ -4227,7 +4307,9 @@ function onGameOver(g) {
       }
     }
   } else {
-    // this player is out; the other keeps running until they crash too
+    // this player is out; the other has won, and keeps running until they crash too
+    const other = games[1 - g.idx];
+    if (other.isPlaying() && !raceWinner) { raceWinner = other; other.toast(`🏆 Player ${other.idx + 1} wins! Keep running`); }
     g.showBanner(
       `💥 PLAYER ${g.idx + 1} CRASHED<span style="font-size:20px;font-weight:700">Score ${r.score} · 🪙 ${r.coins}</span>`
     );
@@ -4355,6 +4437,7 @@ function animate() {
     for (const g of active) {
       if (g.isPlaying()) g.update(delta);
     }
+    if (mode === 2) bumpRacers();
   } else if (appState === 'menu') {
     games[0].menuUpdate(delta);
   }
