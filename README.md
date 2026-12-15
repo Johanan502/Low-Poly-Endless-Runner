@@ -57,7 +57,7 @@ On a phone, swipe.
 - **Set pieces.** Every few hundred metres the street changes:
   - **Waterslide**: run up a hill, then surf a storm drain down the other side as it bends left and right. Dodge the floating crates; the coins show the free lane.
   - **Open gutter**: jump just before it to grab the zipline handle and ride across. Miss it and you're in the gutter.
-  - **Rooftops**: a ramp takes you up onto a row of flat roofs. Jump every gap.
+  - **Rooftop shortcut**: a row of houses along one side lane, with a ramp up. It's optional: stay on the street if you like. Up top there are more cedis, and if you make it to the end on the roofs you get +250 and lose the chasers. Miss a gap (or step into the wall from the street) and you're bounced back onto the street with a stumble.
   - **The dark forest** (after 500 m): the boys stop at the edge and won't follow you in. Inside it's dark, you find a catapult, and mmoatia (forest imps from Akan folklore) run at you: shoot them or jump them. At the end the Sasabonsam hangs from the trees and stamps at your lane (watch for the red ring). Hit it 12 times and it flees. Get hurt twice in a row in the forest and you're done.
 - **Loading.** A thin bar across the top shows the models downloading. After the first visit they're kept on the device by a service worker (`sw.js`), so the game starts much faster next time; updated models show up one visit later. Phones render at a 1.5× pixel ratio instead of 2× for smoother frames.
 - **Shop.** The cedis you pick up are kept between runs (in this browser). Spend them in the Shop on the menu: a kente shirt, a football jersey, a fugu smock, and sunset or ocean colours for the paraglider. What you wear is remembered.

@@ -1028,7 +1028,7 @@ function createGame(idx) {
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
     if (piece && piece.kind === 'flood' && Math.abs(x) < 4.4) floor = Math.max(floor, slideY(pieceGroup.position.z - z));
-    if (piece && piece.kind === 'roofs' && Math.abs(x) < 4.4) {
+    if (piece && piece.kind === 'roofs' && Math.abs(x - LANES[piece.lane]) < 1.3) {
       const zs = pieceGroup.position.z, d = zs - z;             // how far into the set piece
       if (d >= 0 && d <= RAMP_B) floor = Math.max(floor, (ROOF_B * d) / RAMP_B);
       // a roof only holds you if you're up there: from the ground its wall is in the way
@@ -2336,6 +2336,10 @@ function createGame(idx) {
 
   // One wave = 1 (sometimes 2) blocked lanes + a coin row in a free lane.
   function spawnWave(zPos) {
+    if (piece && piece.kind === 'roofs' && zPos > pieceGroup.position.z - piece.len - 6) {   // beside the rooftops: one street lane blocked
+      spawnObstacle(pickRandom([0, 1, 2].filter((l) => l !== piece.lane)), zPos);
+      return;
+    }
     const order = [0, 1, 2].sort(() => Math.random() - 0.5);
     if (trafficLane < 0 && playing && Math.random() < 0.22 + currentTierIndex * 0.06) trafficLane = Math.floor(Math.random() * 3);
     if (trafficLane >= 0) order.push(order.splice(order.indexOf(trafficLane), 1)[0]);   // never block the traffic lane
@@ -2838,37 +2842,38 @@ function createGame(idx) {
   function ropeY(localZ) {
     return piece.A.y + ((piece.B.y - piece.A.y) * (piece.A.z - localZ)) / (piece.A.z - piece.B.z);
   }
+  // the rooftop shortcut: a row of houses along one side lane, with a ramp up in that lane; the other lanes stay street
   function buildRoofs() {
+    const side = Math.random() < 0.5 ? -1 : 1, rx = LANES[side < 0 ? 0 : 2];
+    const hx = side * 3.825, hw = 5.35;                 // the houses run from the road (x = ±1.15) out past the kerb
+    Object.assign(piece, { side, lane: side < 0 ? 0 : 2 });
     const slope = Math.hypot(RAMP_B, ROOF_B);
-    const ramp = pbox(8.4, 0.2, slope, woodMat, 0, ROOF_B / 2, -RAMP_B / 2);
+    const ramp = pbox(2.6, 0.2, slope, woodMat, rx, ROOF_B / 2, -RAMP_B / 2);
     ramp.rotation.x = Math.atan2(ROOF_B, RAMP_B);
     let z = -RAMP_B, gap = 0;
     const n = 4 + (Math.random() < 0.5 ? 1 : 0);
     for (let i = 0; i < n; i++) {
       const len = 10 + Math.random() * 8;
-      pbox(8.6, ROOF_B, len, WALLS[(i + Math.floor(Math.random() * 6)) % 6], 0, ROOF_B / 2, z - len / 2);
-      pbox(8.8, 0.14, len + 0.2, roofMat, 0, ROOF_B + 0.02, z - len / 2);
-      [-1, 1].forEach((side) => {
-        pbox(0.2, 0.4, len, roofMat, side * 4.3, ROOF_B + 0.2, z - len / 2);            // low wall along the edge
-        for (let wz = z - 2; wz > z - len + 1.5; wz -= 3.2) {                          // windows down the side
-          pbox(0.06, 0.9, 1.1, windowMat, side * 4.32, ROOF_B * 0.55, wz);
-        }
-      });
-      if (Math.random() < 0.7) {                                                        // a black polytank off the lanes
+      pbox(hw, ROOF_B, len, WALLS[(i + Math.floor(Math.random() * 6)) % 6], hx, ROOF_B / 2, z - len / 2);
+      pbox(hw + 0.2, 0.14, len + 0.2, roofMat, hx, ROOF_B + 0.02, z - len / 2);
+      pbox(0.2, 0.4, len, roofMat, side * 6.4, ROOF_B + 0.2, z - len / 2);                // low wall along the far edge
+      for (let wz = z - 2; wz > z - len + 1.5; wz -= 3.2) {                              // windows facing the street
+        pbox(0.06, 0.9, 1.1, windowMat, side * 1.13, ROOF_B * 0.55, wz);
+      }
+      if (Math.random() < 0.7) {                                                        // a black polytank off your lane
         const t = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 1.1, 14), tankMat);
-        t.position.set((Math.random() < 0.5 ? -1 : 1) * 3.75, ROOF_B + 0.62, z - 2 - Math.random() * (len - 4));
+        t.position.set(side * 5.3, ROOF_B + 0.62, z - 2 - Math.random() * (len - 4));
         pieceGroup.add(t);
       }
       piece.blocks.push({ z0: z, z1: z - len });
-      const lane = Math.floor(Math.random() * 3);
-      for (let c = 0; c < 3; c++) pieceCoin(LANES[lane], ROOF_B + 0.9, z - 3 - c * 2.5);
+      for (let c = 0; c < 4; c++) pieceCoin(rx, ROOF_B + 0.9, z - 2.5 - c * 2.2);      // the shortcut pays better than the street
       gap = 2.4 + Math.random() * 1.2;
-      if (i < n - 1) pieceCoin(LANES[lane], ROOF_B + 1.7, z - len - gap / 2);   // a coin over each gap, for the brave
+      if (i < n - 1) pieceCoin(rx, ROOF_B + 1.7, z - len - gap / 2);   // a coin over each gap, for the brave
       z -= len + gap;
     }
     piece.len = -(z + gap);
     const pw = pureWaters.find((p) => !p.visible);
-    if (pw) { pw.position.set(LANES[Math.floor(Math.random() * 3)], ROOF_B + 0.9, pieceGroup.position.z + piece.blocks[1].z0 - 4); pw.visible = true; }
+    if (pw) { pw.position.set(rx, ROOF_B + 0.9, pieceGroup.position.z + piece.blocks[1].z0 - 4); pw.visible = true; }
   }
   function startPiece(kind) {
     kind = kind || pickRandom(PIECES.filter((k) => k !== lastKind && (k !== 'forest' || distance > 500)));
@@ -2879,10 +2884,11 @@ function createGame(idx) {
     else if (kind === 'zipline') buildZipline();
     else if (kind === 'roofs') buildRoofs();
     else buildForest();
-    toast(kind === 'flood' ? 'Up the hill, then surf the drain down!' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? 'Ramp ahead: up on the rooftops!' : 'The dark forest... nobody goes in there');
+    toast(kind === 'flood' ? 'Up the hill, then surf the drain down!' : kind === 'zipline' ? 'Open gutter ahead: jump for the rope!' : kind === 'roofs' ? `Rooftop shortcut on the ${piece.side < 0 ? 'left' : 'right'}: take the ramp!` : 'The dark forest... nobody goes in there');
   }
   function clearPiece() {
     if (piece && piece.kind === 'forest') endForest();
+    if (piece && piece.kind === 'roofs') for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) a.visible = true;
     pieceGroup.traverse((o) => o.geometry && o.geometry.dispose());
     pieceGroup.clear();
     piece = null;
@@ -2948,8 +2954,21 @@ function createGame(idx) {
     } else if (piece.kind === 'forest') {
       updateForest(delta, step, zs);
     } else {
-      for (const b of piece.blocks) {                         // the wall of a building you didn't get up onto
-        if (zs + b.z0 > -0.3 && zs + b.z1 < 0.3 && y < ROOF_B - 0.3 && flightTimer <= 0 && playing) { caught = false; endGame(); }
+      const atWall = piece.blocks.some((b) => zs + b.z0 > -0.3 && zs + b.z1 < 0.3);
+      if (currentLane === piece.lane && atWall && y < ROOF_B - 0.3 && flightTimer <= 0 && playing) {
+        currentLane = 1;                                      // missed a gap, or stepped into the wall: bounced onto the street
+        toast('Off the roof!');
+        stumble();
+      }
+      const last = piece.blocks[piece.blocks.length - 1];
+      if (!piece.done && zs + last.z1 > 0) {
+        piece.done = true;
+        if (currentLane === piece.lane && y > ROOF_B - 0.5 && playing) { score += 250; heatTimer = 0; sfx.power(); toast('Shortcut! +250, you lost them'); }
+      }
+      // the houses on the street's side make way for the rooftop row
+      for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) {
+        const wz = a.parent.position.z + a.position.z;
+        a.visible = !(a.userData.side === piece.side && wz < zs + 4 && wz > zs - piece.len - 4);
       }
     }
     if (zs - piece.len > 14) {
@@ -3517,7 +3536,7 @@ function createGame(idx) {
     if (distToPiece <= 0 && !piece && !junction && !turn && !district) { startPiece(nextKind); nextKind = null; }
     updateDistrict(step);
     distToNextWave -= step;
-    if (distToNextWave <= 0 && !(piece && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece
+    if (distToNextWave <= 0 && !(piece && piece.kind !== 'roofs' && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece, but the street beside the rooftops keeps its
       spawnWave(-75);
       distToNextWave = 21 + runSpeed * 0.55;
     }
