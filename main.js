@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say, soundSettings, setMusic, setSfx } from './sound.js';
 import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
 /* =====================================================================
@@ -1773,7 +1773,7 @@ function createGame(idx) {
       res.gltf.scene.traverse((o) => { if (o.isMesh && o.material && o.material.name === 'M_shirt') { runnerShirt = o.material; shirtColour = o.material.color.clone(); } });
       applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
-      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
+      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.webp', './me/face_2.webp', './me/face_3.webp'], layers);
     } catch (err) { console.warn('Face setup skipped:', err); }
     return res;
   }
@@ -4038,6 +4038,7 @@ const startOverlay = makeOverlay(`
   <button id="btn-start" style="${BTN_STYLE}">▶ START</button>
   <button id="btn-2p" style="${BTN_P2_STYLE}">👥 2 PLAYERS</button>
   <button id="btn-shop" style="${BTN2_STYLE}">🛍 Shop · ₵ <span id="shop-cedis">0</span></button>
+  <button id="btn-settings" style="${BTN2_STYLE}">⚙ Settings</button>
   <div style="${HINT_STYLE}">
     <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
     <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
@@ -4049,6 +4050,7 @@ const pauseOverlay = makeOverlay(`
   <div style="${TITLE_STYLE}">PAUSED</div>
   <button id="btn-resume" style="${BTN_STYLE}">▶ RESUME</button>
   <button id="btn-pause-restart" style="${BTN2_STYLE}">↻ Restart</button>
+  <button id="btn-pause-settings" style="${BTN2_STYLE}">⚙ Settings</button>
   <button id="btn-pause-menu" style="${BTN2_STYLE}">⌂ Menu</button>
 `);
 
@@ -4246,6 +4248,32 @@ document.getElementById('btn-shop').addEventListener('click', (e) => {
   e.stopPropagation();
   openShop(() => { games.forEach((g) => g.applyLook()); showCedis(); });
 });
+// settings: music and sound effects, each on or off, remembered in this browser
+function openSettings() {
+  const st = soundSettings();
+  const panel = document.createElement('div');
+  panel.id = 'settings-panel';
+  panel.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.78);font-family:system-ui,sans-serif;color:#fff;';
+  const row = (id, label, hint, on) => `<label style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.12);cursor:pointer">
+      <span><b>${label}</b><br><span style="font-size:13px;opacity:.7">${hint}</span></span>
+      <input id="${id}" type="checkbox" ${on ? 'checked' : ''} style="width:22px;height:22px;accent-color:#ffd166;cursor:pointer"></label>`;
+  panel.innerHTML = `<div role="dialog" aria-label="Settings" style="background:#1b2430;border-radius:16px;padding:22px 26px;width:min(380px,92vw);box-shadow:0 10px 30px rgba(0,0,0,.5)">
+    <b style="font-size:24px">Settings</b>
+    ${row('set-music', 'Music', 'The drum beat while you run', st.music)}
+    ${row('set-sfx', 'Sound effects', 'Coins, jumps, crashes, and the street voices', st.sfx)}
+    <button id="settings-close" style="margin-top:18px;width:100%;font-size:16px;font-weight:700;padding:10px;border-radius:12px;border:2px solid rgba(255,255,255,.5);background:transparent;color:#fff;cursor:pointer">Done</button></div>`;
+  const close = () => { panel.remove(); window.removeEventListener('keydown', onKey, true); };
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close(); } };
+  window.addEventListener('keydown', onKey, true);
+  panel.addEventListener('click', (e) => { e.stopPropagation(); if (e.target === panel) close(); });
+  panel.addEventListener('touchend', (e) => e.stopPropagation());
+  document.body.appendChild(panel);
+  panel.querySelector('#set-music').onchange = (e) => setMusic(e.target.checked);
+  panel.querySelector('#set-sfx').onchange = (e) => { setSfx(e.target.checked); if (e.target.checked) { unlock(); sfx.coin(); } };   // a blip so you hear it's back
+  panel.querySelector('#settings-close').onclick = close;
+  panel.querySelector('#set-music').focus();
+}
+for (const id of ['btn-settings', 'btn-pause-settings']) document.getElementById(id).addEventListener('click', (e) => { e.stopPropagation(); openSettings(); });
 document.getElementById('btn-2p').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(2);
@@ -4266,7 +4294,7 @@ pauseBtn.addEventListener('touchend', (e) => e.stopPropagation());
 /* ---------- Keyboard ---------- */
 window.addEventListener('keydown', (e) => {
   const k = e.key;
-  if (document.getElementById('shop-panel')) return;     // the shop is open: Enter and Space are for its buttons
+  if (document.getElementById('shop-panel') || document.getElementById('settings-panel')) return;     // a panel is open: Enter and Space are for its buttons
   if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
