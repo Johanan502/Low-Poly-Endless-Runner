@@ -4149,6 +4149,7 @@ function startGame(players = mode) {
   activeGames().forEach((g) => g.start());
 
   appState = 'playing';
+  document.body.classList.remove('menu');   // the score box shows during a run, not behind the start menu
   startOverlay.style.display = 'none';
   pauseOverlay.style.display = 'none';
   overOverlay.style.display = 'none';
@@ -4159,6 +4160,7 @@ function startGame(players = mode) {
 function goToMenu() {
   mode = 1;
   appState = 'menu';
+  document.body.classList.add('menu');
   games[0].keymap = KEYS_BOTH;
   layout();
   games.forEach((g) => g.reset());
