@@ -42,6 +42,8 @@ On a phone, swipe.
   - **L corner**: only one way is open. Swipe the other way and you just change lanes (or hit the side), then the wall.
   - **Crossroads**: turn left, turn right, or keep running straight on.
 
+  Swipe toward an open way as you reach the corner; a swipe up to half a second early still counts as the turn. You lean into the corner and the camera swings round with you, and the turn is quicker the faster you're running.
+
   Some junctions have something going on:
   - **Trotro coming across** (crossroads): it's too long to dodge, so take a turn.
   - **Okada crossing** (crossroads): change lanes.
@@ -51,7 +53,7 @@ On a phone, swipe.
 
   A swipe well before the corner is still a lane change. With boost or flight on, you take the corner on your own (straight on at a crossroads).
 - **Hawkers.** A hawker waits at the roadside with a pan of goods on her head, then steps into your lane calling out her wares. Swipe round her: running or jumping into her is a stumble, and swiping into her from the side is too.
-- **Traffic.** Parked trotros block lanes, and a trotro is too tall to jump: get onto the roofs by a ramp, then hop from roof to roof. Oncoming trotros and okadas drive at you: change lanes to dodge them. The jump (about 1.3 m) clears barriers, bins and tyres, not vehicles.
+- **Traffic.** Parked trotros block lanes, and a trotro is too tall to jump: get onto the roofs by a ramp, then hop from roof to roof. The faster you run, the more of the gaps between them are real jumps, and the wider they get. Oncoming trotros and okadas drive at you: change lanes to dodge them. The jump (about 1.3 m) clears barriers, bins and tyres, not vehicles.
 - **Side of the street.** Swipe again while you're already in the edge lane and you hit the side: a stumble.
 - **Pure water.** Pick up packs of pure water (up to 3) and throw one back when the boys are on you: they slip, fall back, and the heat is off (+50).
 - **Set pieces.** Every few hundred metres the street changes:

@@ -1387,7 +1387,7 @@ function createGame(idx) {
       }
       h.g.position.x = h.x;
       // running into her: a stumble, her goods go flying (you can jump over the pan)
-      if (playing && h.state !== 'hit' && h.state !== 'wait' && Math.abs(z) < 0.55 && Math.abs(playerRoot.position.x - h.x) < 0.75 && playerRoot.position.y < 2.0 && flightTimer <= 0) {
+      if (playing && h.state !== 'hit' && h.state !== 'wait' && z - step < 0.55 && z > -0.55 && Math.abs(playerRoot.position.x - h.x) < 0.75 && playerRoot.position.y < 2.0 && flightTimer <= 0) {
         hitHawker(h);
       }
       h.m.update(delta);
@@ -1792,6 +1792,10 @@ function createGame(idx) {
             hand.attach(catapult);
           }
         }
+        for (const [k, n] of [['dodgeL', 'DodgeLeft'], ['dodgeR', 'DodgeRight']]) {   // leaning into a junction turn
+          const c = exact(n);
+          if (c) { actions[k] = mixer.clipAction(c); actions[k].setLoop(THREE.LoopOnce, 1); actions[k].clampWhenFinished = true; }
+        }
         for (const [k, n] of [['stumble', 'Stumble'], ['crash', 'Crash']]) {
           const c = exact(n);
           if (c) { actions[k] = mixer.clipAction(c); actions[k].setLoop(THREE.LoopOnce, 1); actions[k].clampWhenFinished = true; }
@@ -1996,7 +2000,10 @@ function createGame(idx) {
   function startTurn(sgn) {
     judgeWarden(sgn);
     endSpecial();
-    turn = { sgn, t: 0, shift: 0, arm: junction.arms.find((a) => a.userData.sgn === sgn) };
+    // quicker at speed, so a fast corner doesn't feel like it's dragging
+    turn = { sgn, t: 0, shift: 0, dur: THREE.MathUtils.clamp((TURN_TIME * 16) / runSpeed, 0.28, TURN_TIME), arm: junction.arms.find((a) => a.userData.sgn === sgn) };
+    const lean = actions[sgn > 0 ? 'dodgeL' : 'dodgeR'];
+    if (lean) lean.timeScale = lean.getClip().duration / turn.dur;
     // lateral place in the new street: how far the junction's centre was from you, held to the lanes
     turn.xTarget = THREE.MathUtils.clamp(sgn * junction.J.position.z, LANES[0], LANES[2]);
     turn.zTarget = junction.J.position.z - sgn * turn.xTarget;      // where to stand (world z) to be at xTarget
@@ -2004,8 +2011,14 @@ function createGame(idx) {
   }
   function tryTurn(sgn) {
     if (!junction || turn || !playing) return false;
-    if (junction.J.position.z < -TURN_EARLY) return false;          // not at the corner yet: a normal lane change
     if (junction.type === 'L' && sgn !== junction.open) return false; // that way is the corner's wall: a lane change (or the side)
+    const zj = junction.J.position.z;
+    if (zj < -TURN_EARLY) {
+      // a little early (under half a second away): keep it as the turn and take it at the corner; earlier still, a lane change
+      if (zj < -TURN_EARLY - runSpeed * 0.45) return false;
+      junction.pending = sgn;
+      return true;
+    }
     startTurn(sgn);
     return true;
   }
@@ -2022,6 +2035,7 @@ function createGame(idx) {
     for (const c of coins) if (c.visible && !c.userData.isAirCoin && inside(c.position.z)) c.visible = false;
     for (const p of powerUps) if (p.visible && inside(p.position.z)) p.visible = false;
     for (const h of hawkers) if (h.state !== 'off' && inside(h.g.position.z)) { h.state = 'off'; h.g.visible = false; }
+    if (junction.pending && zj >= -TURN_EARLY) { startTurn(junction.pending); return; }
     if (X && zj > WALL_AT) {                                         // straight over the crossroads
       judgeWarden(0);
       clearJunction();
@@ -2032,7 +2046,9 @@ function createGame(idx) {
   // per frame while swinging round the corner: the world is held, only the run carries on, along the new street
   function updateTurn(delta, step) {
     turn.t += delta;
-    const u = Math.min(1, turn.t / TURN_TIME), e = u * u * (3 - 2 * u), phi = turn.sgn * e * Math.PI / 2;
+    const u = Math.min(1, turn.t / turn.dur), e = u * u * (3 - 2 * u), phi = turn.sgn * e * Math.PI / 2;
+    // the camera trails your body round the corner (smootherstep lags, then catches up) and swings out wide, banking in
+    const ec = u * u * u * (u * (6 * u - 15) + 10), cphi = turn.sgn * ec * Math.PI / 2, arc = Math.sin(Math.PI * u);
     turn.shift += turn.sgn * step;
     roadPool.forEach((c) => (c.position.x = turn.shift));
     placeArms(turn.shift);
@@ -2043,9 +2059,10 @@ function createGame(idx) {
     const pivot = turn.arm.localToWorld(new THREE.Vector3(0, 0, pl.z)).multiplyScalar(e);
     pivot.y = 0;
     const flightLift = playerRoot.position.y * 0.65;
-    camera.position.set(0, BASE_CAM_Y + flightLift, 8).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi).add(pivot);
+    camera.position.set(-turn.sgn * 1.4 * arc, BASE_CAM_Y + flightLift, 8).applyAxisAngle(THREE.Object3D.DEFAULT_UP, cphi).add(pivot);
     camLookTarget.set(0, BASE_LOOK_Y + flightLift * 0.85, -5).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi).add(pivot);
     camera.lookAt(camLookTarget);
+    camera.rotateZ(turn.sgn * 0.1 * arc);
     chasers.forEach((c) => {                    // the boys come round the corner behind you
       _v.subVectors(c.g.position, playerRoot.position).setY(0).applyAxisAngle(THREE.Object3D.DEFAULT_UP, phi);
       c.g.position.set(playerRoot.position.x + _v.x, c.g.position.y, playerRoot.position.z + _v.z);
@@ -2275,13 +2292,16 @@ function createGame(idx) {
       spawnVehicle('trotro', lane, z, 0, k === 0);
       if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
       if (k === n - 1) break;
-      const gap = Math.random() < 0.35 ? WIDE_GAP : SHORT_GAP;
-      if (gap === WIDE_GAP) {                         // cedis arc over a gap you have to jump
-        for (const [dz, dy] of [[-0.6, 1.3], [-1.5, 1.7], [-2.4, 1.3]]) {
+      // the faster you run, the more of the gaps are real jumps, and the wider they get
+      const fast = THREE.MathUtils.clamp((runSpeed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
+      const wide = Math.random() < 0.35 + 0.45 * fast, gap = wide ? WIDE_GAP + 3 * fast : SHORT_GAP;
+      if (wide) {                                     // cedis arc over a gap you have to jump
+        for (const [f, dy] of [[0.2, 1.3], [0.5, 1.7], [0.8, 1.3]]) {
+          const dz = -f * gap;
           const coin = coins.find((c) => !c.visible);
           if (!coin) break;
           coin.userData.isAirCoin = false;
-          coin.position.set(LANES[lane], ROOF_Y + dy, z - 2.4 + dz);
+          coin.position.set(LANES[lane], ROOF_Y + dy, z - 2.4 + dz);   // z - 2.4 is the back of this bus
           coin.visible = true;
         }
       }
@@ -3616,7 +3636,7 @@ function createGame(idx) {
     trail.push({ t: runTime, x: playerRoot.position.x, y: playerRoot.position.y, mode, zip: zipping });
     while (trail.length && trail[0].t < runTime - 3) trail.shift();
     if (clipDriven) {
-      playAction(mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
+      playAction(turn && mode === 'run' ? (turn.sgn > 0 ? 'dodgeL' : 'dodgeR') : mode === 'fly' ? (actions.fly ? 'fly' : 'jump') : mode);
       if (actions.run) actions.run.timeScale = THREE.MathUtils.clamp(runSpeed / 12, 0.8, 3.0);
       // flying with the Fly clip: tip the whole body forward so the overhead fists lead, superhero style
       updateGlider(delta, mode === 'glide');
@@ -3676,6 +3696,7 @@ function createGame(idx) {
         const lb = obs.userData.localBox;
         itemBox.min.set(obs.position.x + lb.min.x + 0.1, obs.position.y + lb.min.y + 0.1, obs.position.z + lb.min.z + 0.1);
         itemBox.max.set(obs.position.x + lb.max.x - 0.1, obs.position.y + lb.max.y - 0.1, obs.position.z + lb.max.z - 0.1);
+        itemBox.min.z -= step + (obs.userData.speed || 0) * delta;   // the stretch it covered this frame: at top speed a thin one could skip right past you
 
         // on top of a trotro (or on its way up the ramp, which leads onto the roof) its body can't hit you
         const clearedByJump = obs.userData.vehicle === 'trotro'
@@ -3791,7 +3812,7 @@ function createGame(idx) {
     isOver: () => over,
     getResult: () => result,
     applyLook,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setDistance: (v) => (distance = v), turnT: () => turn && turn.dur, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
