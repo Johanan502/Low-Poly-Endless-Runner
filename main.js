@@ -2314,21 +2314,22 @@ function createGame(idx) {
   }
   // a row of 2-4 parked trotros nose to tail, a ramp up the first: short gaps you run across, wide ones you jump
   const SHORT_GAP = 0.8, WIDE_GAP = 3.0;
-  const GAP_STUMBLE = 6;   // miss a gap narrower than this and you scramble up the next bus (a stumble); wider is a crash
   function spawnConvoy(lane, zPos) {
     const n = 2 + Math.floor(Math.random() * 3);
     if (vehicles.filter((o) => !o.visible && o.userData.vehicle === 'trotro').length < n) return false;
-    let z = zPos, gapBefore = 0;
+    let z = zPos, gapBefore = 0, bigBefore = false;
     for (let k = 0; k < n; k++) {
       spawnVehicle('trotro', lane, z, 0, k === 0);
       const bus = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]);
-      if (bus) bus.userData.gapBefore = gapBefore;
+      if (bus) { bus.userData.gapBefore = gapBefore; bus.userData.bigGap = bigBefore; }
       if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
       if (k === n - 1) break;
       // the faster you run, the more of the gaps are real jumps, and the wider they get
       const fast = THREE.MathUtils.clamp((runSpeed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
-      // a wide gap is about a quarter second of running, so walking off drops you ~0.7 m: below the next roof
-      const wide = Math.random() < 0.35 + 0.45 * fast, gap = wide ? Math.max(WIDE_GAP, runSpeed * 0.24) : SHORT_GAP;
+      // a wide gap is at least a quarter second of running, so walking off drops you ~0.7 m: below the next roof.
+      // half of them are big (40-80% wider): miss a big one and it's a crash, a smaller one a stumble
+      const wide = Math.random() < 0.35 + 0.45 * fast, big = Math.random() < 0.5;
+      const gap = wide ? Math.max(WIDE_GAP, runSpeed * 0.24) * (big ? 1.4 + 0.4 * Math.random() : 1 + 0.15 * Math.random()) : SHORT_GAP;
       if (wide) {                                     // cedis arc over a gap you have to jump
         for (const [f, dy] of [[0.2, 1.3], [0.5, 1.7], [0.8, 1.3]]) {
           const dz = -f * gap;
@@ -2340,7 +2341,7 @@ function createGame(idx) {
         }
       }
       z -= 4.8 + gap;
-      gapBefore = wide ? gap : 0;
+      gapBefore = wide ? gap : 0; bigBefore = wide && big;
     }
     return true;
   }
@@ -2351,7 +2352,7 @@ function createGame(idx) {
     v.position.set(LANES[lane], 0, zPos);
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
-    v.userData.gapBefore = 0;
+    v.userData.gapBefore = 0; v.userData.bigGap = false;
     v.visible = true;
     if (v.userData.ramp) {
       v.userData.ramp.visible = speed === 0 && rampOk && Math.random() < 0.6;
@@ -3894,9 +3895,8 @@ function createGame(idx) {
         const clearedByJump = obs.userData.vehicle === 'trotro'
           ? (playerRoot.position.y > ROOF_Y - 0.25 && (!isJumping || jumpFromY > 1)) || (obs.userData.ramp.visible && playerRoot.position.y > 0.5)
           : obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
-        // missed a smaller gap in a row of trotros: you slam into the next one and scramble up onto its roof
-        const g = obs.userData.gapBefore;
-        if (!clearedByJump && g > 0 && g < GAP_STUMBLE && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
+        // missed a smaller gap in a row of trotros: you slam into the next one and scramble up onto its roof (a big gap is a crash)
+        if (!clearedByJump && obs.userData.gapBefore > 0 && !obs.userData.bigGap && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
           stumbledOn.add(obs);
           stumble();
           if (!playing) return;                          // a second stumble: they have you
