@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
 /* =====================================================================
    TUNING – the values you are most likely to tweak
@@ -76,9 +77,11 @@ const KEYS_BOTH = { ...KEYS_WASD, ...KEYS_ARROWS, ' ': 'jump' };
    ===================================================================== */
 const clock = new THREE.Clock();
 
+// phones have dense screens but weak GPUs: 1.5 looks nearly as sharp as 2 for about half the pixels
+const MAX_DPR = matchMedia('(pointer: coarse)').matches ? 1.5 : 2;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
 renderer.setScissorTest(true);
 renderer.domElement.style.display = 'block';
 document.body.appendChild(renderer.domElement);
@@ -226,6 +229,18 @@ function prepareModel(rawScene, targetHeight, boost = 1.0, maxWidth = Infinity, 
   return wrapper;
 }
 
+// a thin loading bar across the top while models download (counts files, not bytes)
+const loadBar = document.createElement('div');
+loadBar.style.cssText = 'position:fixed;top:0;left:0;height:4px;width:0;z-index:50;background:#ffd166;transition:width .2s;pointer-events:none;';
+document.body.appendChild(loadBar);
+let sceneryStarted = false, loadLeft = 1;
+THREE.DefaultLoadingManager.onProgress = (url, done, total) => {
+  loadBar.style.width = (100 * done / total).toFixed(1) + '%';
+  // the loads come in stages (runner, obstacles, scenery), so only hide once the last stage has finished
+  loadLeft = total - done;
+  if (!loadLeft && sceneryStarted) setTimeout(() => { if (!loadLeft) loadBar.style.display = 'none'; }, 400);
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 const loader = new GLTFLoader();
 // the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
 const draco = new DRACOLoader();
@@ -271,6 +286,7 @@ const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Pro
 // then the obstacles (~1.6 MB), which you collide with, before the ~10 MB of houses and props, which are only looked at
 let obstaclesLoaded;
 const sceneryGate = runnerGate.then(() => Promise.race([new Promise((r) => (obstaclesLoaded = r)), new Promise((r) => setTimeout(r, 6000))]));
+sceneryGate.then(() => (sceneryStarted = true));
 function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}, gate = sceneryGate) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
@@ -1609,11 +1625,15 @@ function createGame(idx) {
   // the paraglider for the flight power-up: a kente-striped wing on lines down to the hands
   const gliderHands = [];
   const glider = new THREE.Group(), GL_R = 3.2, GL_SPAN = 1.95, GL_ENDS = 3.0;
-  {
+  function wingTexture(bands) {                       // the wing's colour bands, from the shop
     const c = document.createElement('canvas'); c.width = 256; c.height = 16;
-    const x = c.getContext('2d'), bands = ['#f2c230', '#1f7a3a', '#c0392b', '#f2c230', '#111111', '#1f7a3a', '#f2c230', '#c0392b'];
+    const x = c.getContext('2d');
     bands.forEach((b, i) => { x.fillStyle = b; x.fillRect(i * 32, 0, 32, 16); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(i * 32 + 13, 0, 6, 16); });
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = 2;
+    return tex;
+  }
+  {
+    const tex = wingTexture(wingColours());
     const geo = new THREE.CylinderGeometry(GL_R, GL_R, 1.9, 20, 1, true, Math.PI - GL_SPAN / 2, GL_SPAN);
     geo.rotateX(Math.PI / 2).translate(0, GL_ENDS - GL_R * Math.cos(GL_SPAN / 2), 0);
     glider.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })));
@@ -1691,7 +1711,20 @@ function createGame(idx) {
 
   // The runner is skinned, so each player loads their own copy (not shared).
   // me/ holds Dankwa's character and face images; without it, person.glb.
-  let runnerFace = null, mine = false;
+  let runnerFace = null, mine = false, runnerShirt = null, shirtColour = null;
+  // what you bought in the shop: the shirt's pattern and the paraglider's colours
+  function applyLook() {
+    if (runnerShirt) {
+      const t = outfitTexture();
+      runnerShirt.map = t;
+      runnerShirt.color.copy(t ? new THREE.Color(0xffffff) : shirtColour);
+      runnerShirt.needsUpdate = true;
+    }
+    const wing = glider.children[0].material;
+    if (wing.map) wing.map.dispose();
+    wing.map = wingTexture(wingColours());
+    wing.needsUpdate = true;
+  }
   async function loadRunner() {
     const res = await loadGlb('./me/character.glb', STAND_HEIGHT, 1.0, 1.6, Math.PI);
     if (!res) return loadGlb('./models/person.glb', STAND_HEIGHT, 1.0, 1.6, PERSON_FACING_Y);
@@ -1700,6 +1733,8 @@ function createGame(idx) {
       const { setWear } = await import('./me/wear.js');
       const { setupSmileFace, FACE_LAYERS } = await import('./me/smile_face.js');
       setWear(res.gltf.scene, { shirt: true, pants: true, shoes: true });
+      res.gltf.scene.traverse((o) => { if (o.isMesh && o.material && o.material.name === 'M_shirt') { runnerShirt = o.material; shirtColour = o.material.color.clone(); } });
+      applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
       runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
     } catch (err) { console.warn('Face setup skipped:', err); }
@@ -2302,7 +2337,7 @@ function createGame(idx) {
     for (let b = 0; b < blockCount; b++) spawnObstacle(order[b], zPos);
     const safeLane = order[blockCount];
     if (trafficLane >= 0) trySpawnOncoming();
-    else if (playing && Math.random() < 0.3 + currentTierIndex * 0.05) spawnHawker(zPos + 11 + runSpeed * 0.27);
+    else if (playing && Math.random() < 0.3 + currentTierIndex * 0.05 + (district && district.kind === 'market' ? 0.35 : 0)) spawnHawker(zPos + 11 + runSpeed * 0.27);
 
     if (flightTimer <= 0) {
       for (let c = 0; c < 5; c++) {
@@ -2597,6 +2632,8 @@ function createGame(idx) {
     distToJunction = 160;
     clearPiece();
     endForest();
+    endDistrict();
+    distToDistrict = 600;
     forestDark = 0;
     applyForestLight();
     distToPiece = 300;
@@ -2991,24 +3028,38 @@ function createGame(idx) {
   let inForest = false, forestHold = false, forestDark = 0, hurtTimer = 0, mmTimer = 0;
   const DAY = new THREE.Color(0xd6ecf9), NIGHT = new THREE.Color(0x0b1a12), WHITE = new THREE.Color(0xffffff), DOME_NIGHT = new THREE.Color(0x1d2b22);
   const AMB_DAY = new THREE.Color(0xfff6e5), AMB_NIGHT = new THREE.Color(0x7fa58a);
+  // lighting: daylight, blended toward the district's look, then toward the forest's dark on top
+  function pal(fog, near, far, amb, ambCol, sun, sunCol, dome, sunOp, cloud) {
+    return { fog: new THREE.Color(fog), near, far, amb, ambCol: new THREE.Color(ambCol), sun, sunCol: new THREE.Color(sunCol), dome: new THREE.Color(dome), sunOp, cloud };
+  }
+  const PAL_DAY = pal(0xd6ecf9, 30, 90, 0.9, 0xfff6e5, 1.25, 0xfff1d6, 0xffffff, 1, 0.78);
+  const PAL_FOREST = pal(0x0b1a12, 8, 48, 0.4, 0x7fa58a, 0.25, 0xfff1d6, 0x1d2b22, 0, 0.08);
+  const _pal = pal(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+  function mixPal(out, a, b, k) {
+    for (const c of ['fog', 'ambCol', 'sunCol', 'dome']) out[c].copy(a[c]).lerp(b[c], k);
+    for (const n of ['near', 'far', 'amb', 'sun', 'sunOp', 'cloud']) out[n] = a[n] + (b[n] - a[n]) * k;
+    return out;
+  }
   function updateForestLight(delta) {
     const target = inForest ? 1 : 0;
-    if (forestDark === target) return;
-    forestDark = THREE.MathUtils.clamp(forestDark + Math.sign(target - forestDark) * delta * 0.8, 0, 1);
+    if (forestDark !== target) forestDark = THREE.MathUtils.clamp(forestDark + Math.sign(target - forestDark) * delta * 0.8, 0, 1);
     applyForestLight();
   }
   function applyForestLight() {
-    const k = forestDark;
-    scene.fog.color.copy(DAY).lerp(NIGHT, k);
-    scene.background.copy(scene.fog.color);
-    scene.fog.near = 30 - 22 * k;
-    scene.fog.far = 90 - 42 * k;
-    ambient.intensity = 0.9 - 0.5 * k;
-    ambient.color.copy(AMB_DAY).lerp(AMB_NIGHT, k);
-    sunLight.intensity = 1.25 - 1.0 * k;
-    if (skyDome) skyDome.material.color.copy(WHITE).lerp(DOME_NIGHT, k);
-    if (skySun) skySun.material.opacity = 1 - k;
-    skyClouds.forEach((c) => (c.material.opacity = 0.78 * (1 - k * 0.9)));
+    const p = mixPal(_pal, PAL_DAY, district ? district.pal : PAL_DAY, districtK);
+    mixPal(p, p, PAL_FOREST, forestDark);
+    scene.fog.color.copy(p.fog);
+    scene.background.copy(p.fog);
+    scene.fog.near = p.near;
+    scene.fog.far = p.far;
+    ambient.intensity = p.amb;
+    ambient.color.copy(p.ambCol);
+    sunLight.intensity = p.sun;
+    sunLight.color.copy(p.sunCol);
+    if (skyDome) skyDome.material.color.copy(p.dome);
+    if (skySun) skySun.material.opacity = p.sunOp;
+    skyClouds.forEach((c) => (c.material.opacity = p.cloud));
+    lampGlows.forEach((g) => (g.visible = district && district.kind === 'evening' && districtK > 0.05, g.material.opacity = districtK));
   }
 
   // trees: instanced, so a whole forest is three draw calls; they ride the treadmill and wrap like the road
@@ -3288,6 +3339,105 @@ function createGame(idx) {
     boss.state = 'off'; boss.g.visible = false; boss.ring.visible = false; boss.atk = null;
   }
 
+  /* ---------- Districts: every so often the street changes for a while ----------
+     Market street (stalls under umbrellas, more hawkers), beach road (sand, sea and coconut palms on the left),
+     harmattan haze, and evening (lamps lit). They never overlap a set piece or a junction. */
+  const DISTRICTS = {
+    market: { name: 'Market street: mind the hawkers', pal: PAL_DAY },
+    beach: { name: 'Beach road', pal: pal(0xcde9f4, 40, 120, 1.0, 0xfffaf0, 1.4, 0xfff6e0, 0xffffff, 1, 0.6) },
+    harmattan: { name: 'Harmattan haze', pal: pal(0xd9bb8e, 9, 58, 0.85, 0xffe0b0, 0.75, 0xffd9a0, 0xe6c99c, 0.35, 0.3) },
+    evening: { name: 'Evening: the lamps come on', pal: pal(0x3b3553, 18, 80, 0.5, 0xffc590, 0.35, 0xff9a5a, 0x5d4f7e, 0.15, 0.22) }
+  };
+  const DISTRICT_LEN = 230;
+  let district = null, districtK = 0, distToDistrict = 600, nextDistrict = null, lastDistrict = null;
+  const districtGroup = new THREE.Group();            // local z 0 = where it starts; rides the treadmill
+  scene.add(districtGroup);
+  // market stalls: a table, a pole and a coloured umbrella, every 3.2 m on both kerbs
+  const STALLS = 2 * Math.ceil(DISTRICT_LEN / 3.2);
+  const stallTop = new THREE.InstancedMesh(new THREE.BoxGeometry(2.0, 0.12, 1.1), vMat(0x8b5a2b), STALLS);
+  const stallLegs = new THREE.InstancedMesh(new THREE.BoxGeometry(1.9, 0.8, 1.0), vMat(0x5c3a1e), STALLS);
+  const stallGoods = new THREE.InstancedMesh(new THREE.BoxGeometry(1.7, 0.22, 0.8), vMat(0xffffff), STALLS);
+  const stallPole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1.4, 5), vMat(0x9aa0a6), STALLS);
+  const stallUmb = new THREE.InstancedMesh(new THREE.ConeGeometry(1.35, 0.55, 8), vMat(0xffffff), STALLS);
+  // beach: sand and sea on the left, and coconut palms
+  const sand = new THREE.Mesh(new THREE.PlaneGeometry(40, DISTRICT_LEN + 40), vMat(0xe8cf9a));
+  sand.rotation.x = -Math.PI / 2; sand.position.set(-24.5, 0.02, -DISTRICT_LEN / 2);
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(200, DISTRICT_LEN + 120), new THREE.MeshStandardMaterial({ color: 0x2f8fb3, roughness: 0.2, metalness: 0.2 }));
+  sea.rotation.x = -Math.PI / 2; sea.position.set(-124, 0.0, -DISTRICT_LEN / 2);
+  const PALMS = Math.ceil(DISTRICT_LEN / 5);
+  const palmTrunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.14, 0.22, 6, 6).translate(0, 3, 0), vMat(0x8a6a45), PALMS);
+  const palmCrown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), vMat(0x2f7d32, { flatShading: true }), PALMS);
+  const districtMeshes = { market: [stallTop, stallLegs, stallGoods, stallPole, stallUmb], beach: [sand, sea, palmTrunk, palmCrown] };
+  Object.values(districtMeshes).flat().forEach((m) => { m.visible = false; m.frustumCulled = false; districtGroup.add(m); });
+  {
+    const UMB = [0xe63946, 0xf4a261, 0x2a9d8f, 0xf2c230, 0x1d70b8, 0x7b2cbf], GOODS_C = [0xf28c28, 0x8bc34a, 0xd9b25f, 0xc0392b, 0xf5f5f5];
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
+    for (let i = 0; i < STALLS; i++) {
+      const sd = i % 2 ? 1 : -1, z = -Math.floor(i / 2) * 3.2 - 1.6 * (sd > 0), x = sd * 5.4;
+      stallTop.setMatrixAt(i, m.makeTranslation(x, 0.86, z));
+      stallLegs.setMatrixAt(i, m.makeTranslation(x, 0.4, z));
+      stallGoods.setMatrixAt(i, m.makeTranslation(x, 1.03, z)); stallGoods.setColorAt(i, c.setHex(GOODS_C[i % GOODS_C.length]));
+      stallPole.setMatrixAt(i, m.makeTranslation(x + sd * 0.7, 1.6, z));
+      stallUmb.setMatrixAt(i, m.makeTranslation(x + sd * 0.3, 2.45, z)); stallUmb.setColorAt(i, c.setHex(UMB[(i * 7) % UMB.length]));
+    }
+    for (let i = 0; i < PALMS; i++) {
+      const x = -6.5 - (i % 3) * 3.5 - Math.random(), z = -i * 5 - Math.random() * 2, lean = 0.12 + Math.random() * 0.15;
+      q.setFromEuler(new THREE.Euler(0, 0, lean));
+      palmTrunk.setMatrixAt(i, m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(1, 1, 1)));
+      palmCrown.setMatrixAt(i, m.compose(new THREE.Vector3(x - Math.sin(lean) * 6, 6.1, z), new THREE.Quaternion(), new THREE.Vector3(1.9, 0.45, 1.9)));
+    }
+  }
+  // lamp glows on the light poles, for the evening
+  const lampGlows = [];
+  const glowTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const x = c.getContext('2d'), gr = x.createRadialGradient(32, 32, 2, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,240,200,1)'); gr.addColorStop(0.3, 'rgba(255,200,120,0.6)'); gr.addColorStop(1, 'rgba(255,180,90,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+  for (const a of poleLineSlots) {
+    if (a.userData.poleKind !== 1) continue;
+    const g = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffd08a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    g.scale.set(2.2, 2.2, 1); g.position.set(0, 5.3, 0); g.visible = false;
+    a.add(g); lampGlows.push(g);
+  }
+
+  function startDistrict(kind) {
+    kind = kind || pickRandom(Object.keys(DISTRICTS).filter((k) => k !== lastDistrict));
+    lastDistrict = kind;
+    district = { kind, ...DISTRICTS[kind], toasted: false };
+    districtGroup.position.set(0, 0, -90);
+    (districtMeshes[kind] || []).forEach((m) => { m.visible = true; if (m.isInstancedMesh) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true; } });
+  }
+  function endDistrict() {
+    if (!district) return;
+    Object.values(districtMeshes).flat().forEach((m) => (m.visible = false));
+    for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) a.visible = true;
+    district = null; districtK = 0;
+    applyForestLight();
+    distToDistrict = 700 + Math.random() * 300;
+    distToJunction = Math.max(distToJunction, 40);
+    distToPiece = Math.max(distToPiece, 80);
+  }
+  function updateDistrict(step) {
+    if (!district) {
+      if ((distToDistrict -= step) <= 0 && !piece && !junction && !turn) { startDistrict(nextDistrict); nextDistrict = null; }
+      return;
+    }
+    const zs = (districtGroup.position.z += step);
+    districtK = THREE.MathUtils.clamp(Math.min(zs / 40, (DISTRICT_LEN - zs) / 40), 0, 1);
+    if (!district.toasted && zs > 0) { district.toasted = true; toast(district.name); }
+    // the market's stalls take the place of the street's side props; the beach has no houses on its left
+    if (district.kind === 'market' || district.kind === 'beach') {
+      for (const list of [buildingSlots, poleLineSlots, sidePropSlots]) for (const a of list) {
+        const wz = a.parent.position.z + a.position.z, inside = wz < zs + 4 && wz > zs - DISTRICT_LEN - 4;
+        a.visible = !(inside && (district.kind === 'market' ? list === sidePropSlots : a.userData.side < 0));
+      }
+    }
+    if (zs > DISTRICT_LEN + 10) endDistrict();
+  }
+
   /* ---------- Per-frame update ---------- */
   function updateGame(delta) {
     // --- speed tier by distance run ---
@@ -3350,9 +3500,10 @@ function createGame(idx) {
 
     // --- wave spawner: spacing grows with speed so it stays fair ---
     distToJunction -= step;
-    if (distToJunction <= 0 && !junction && !piece) spawnJunction();
+    if (distToJunction <= 0 && !junction && !piece && !district) spawnJunction();
     distToPiece -= step;
-    if (distToPiece <= 0 && !piece && !junction && !turn) { startPiece(nextKind); nextKind = null; }
+    if (distToPiece <= 0 && !piece && !junction && !turn && !district) { startPiece(nextKind); nextKind = null; }
+    updateDistrict(step);
     distToNextWave -= step;
     if (distToNextWave <= 0 && !(piece && pieceGroup.position.z - piece.len < -50)) {   // no waves inside a set piece
       spawnWave(-75);
@@ -3608,7 +3759,8 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
-    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
+    applyLook,
+    debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
       hud.bannerEl.style.display = 'flex';
@@ -3648,6 +3800,7 @@ const startOverlay = makeOverlay(`
   <div style="${TITLE_STYLE}">ZONGO RUN</div>
   <button id="btn-start" style="${BTN_STYLE}">▶ START</button>
   <button id="btn-2p" style="${BTN_P2_STYLE}">👥 2 PLAYERS</button>
+  <button id="btn-shop" style="${BTN2_STYLE}">🛍 Shop · ₵ <span id="shop-cedis">0</span></button>
   <div style="${HINT_STYLE}">
     <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
     <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
@@ -3718,7 +3871,7 @@ function setRect(g, x, y, w, h, cssTop) {
 function layout() {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
   renderer.setSize(W, H);
 
   if (mode === 2) {
@@ -3812,6 +3965,8 @@ function showOverOverlay() {
 
 function onGameOver(g) {
   const r = g.getResult();
+  addCedis(r.coins);                                   // the cedis you picked up go in your wallet for the shop
+  showCedis();
 
   if (mode === 1) {
     lastRunWasBest = r.score > bestScore;
@@ -3848,6 +4003,12 @@ function onGameOver(g) {
 startOverlay.addEventListener('click', () => {
   if (appState === 'menu') startGame(1);
 });
+const showCedis = () => (document.getElementById('shop-cedis').textContent = getCedis());
+showCedis();
+document.getElementById('btn-shop').addEventListener('click', (e) => {
+  e.stopPropagation();
+  openShop(() => { games.forEach((g) => g.applyLook()); showCedis(); });
+});
 document.getElementById('btn-2p').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(2);
@@ -3868,6 +4029,7 @@ pauseBtn.addEventListener('touchend', (e) => e.stopPropagation());
 /* ---------- Keyboard ---------- */
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (document.getElementById('shop-panel')) return;     // the shop is open: Enter and Space are for its buttons
   if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
