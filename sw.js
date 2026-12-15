@@ -1,9 +1,11 @@
 // Keeps the big downloads (models, the runner, three.js) on the device, so a second visit starts fast.
 // Models and the runner: served from the cache, then refreshed in the background (an update shows next visit).
 // three.js from unpkg is a fixed version, so the cached copy is kept. Pages and scripts always try the network first.
-const CACHE = 'zongo-v1';
+const CACHE = 'zongo-v2';   // bump when the models change, so nobody is served the old ones
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (e) => e.waitUntil(
+  caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+));
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;

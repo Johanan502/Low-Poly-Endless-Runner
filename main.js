@@ -1773,7 +1773,7 @@ function createGame(idx) {
       res.gltf.scene.traverse((o) => { if (o.isMesh && o.material && o.material.name === 'M_shirt') { runnerShirt = o.material; shirtColour = o.material.color.clone(); } });
       applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
-      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
+      runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.webp', './me/face_2.webp', './me/face_3.webp'], layers);
     } catch (err) { console.warn('Face setup skipped:', err); }
     return res;
   }
