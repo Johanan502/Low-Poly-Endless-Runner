@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
 /* =====================================================================
    TUNING – the values you are most likely to tweak
@@ -76,9 +77,11 @@ const KEYS_BOTH = { ...KEYS_WASD, ...KEYS_ARROWS, ' ': 'jump' };
    ===================================================================== */
 const clock = new THREE.Clock();
 
+// phones have dense screens but weak GPUs: 1.5 looks nearly as sharp as 2 for about half the pixels
+const MAX_DPR = matchMedia('(pointer: coarse)').matches ? 1.5 : 2;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
 renderer.setScissorTest(true);
 renderer.domElement.style.display = 'block';
 document.body.appendChild(renderer.domElement);
@@ -226,6 +229,18 @@ function prepareModel(rawScene, targetHeight, boost = 1.0, maxWidth = Infinity, 
   return wrapper;
 }
 
+// a thin loading bar across the top while models download (counts files, not bytes)
+const loadBar = document.createElement('div');
+loadBar.style.cssText = 'position:fixed;top:0;left:0;height:4px;width:0;z-index:50;background:#ffd166;transition:width .2s;pointer-events:none;';
+document.body.appendChild(loadBar);
+let sceneryStarted = false, loadLeft = 1;
+THREE.DefaultLoadingManager.onProgress = (url, done, total) => {
+  loadBar.style.width = (100 * done / total).toFixed(1) + '%';
+  // the loads come in stages (runner, obstacles, scenery), so only hide once the last stage has finished
+  loadLeft = total - done;
+  if (!loadLeft && sceneryStarted) setTimeout(() => { if (!loadLeft) loadBar.style.display = 'none'; }, 400);
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 const loader = new GLTFLoader();
 // the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
 const draco = new DRACOLoader();
@@ -271,6 +286,7 @@ const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Pro
 // then the obstacles (~1.6 MB), which you collide with, before the ~10 MB of houses and props, which are only looked at
 let obstaclesLoaded;
 const sceneryGate = runnerGate.then(() => Promise.race([new Promise((r) => (obstaclesLoaded = r)), new Promise((r) => setTimeout(r, 6000))]));
+sceneryGate.then(() => (sceneryStarted = true));
 function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}, gate = sceneryGate) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
@@ -1609,11 +1625,15 @@ function createGame(idx) {
   // the paraglider for the flight power-up: a kente-striped wing on lines down to the hands
   const gliderHands = [];
   const glider = new THREE.Group(), GL_R = 3.2, GL_SPAN = 1.95, GL_ENDS = 3.0;
-  {
+  function wingTexture(bands) {                       // the wing's colour bands, from the shop
     const c = document.createElement('canvas'); c.width = 256; c.height = 16;
-    const x = c.getContext('2d'), bands = ['#f2c230', '#1f7a3a', '#c0392b', '#f2c230', '#111111', '#1f7a3a', '#f2c230', '#c0392b'];
+    const x = c.getContext('2d');
     bands.forEach((b, i) => { x.fillStyle = b; x.fillRect(i * 32, 0, 32, 16); x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(i * 32 + 13, 0, 6, 16); });
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = 2;
+    return tex;
+  }
+  {
+    const tex = wingTexture(wingColours());
     const geo = new THREE.CylinderGeometry(GL_R, GL_R, 1.9, 20, 1, true, Math.PI - GL_SPAN / 2, GL_SPAN);
     geo.rotateX(Math.PI / 2).translate(0, GL_ENDS - GL_R * Math.cos(GL_SPAN / 2), 0);
     glider.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })));
@@ -1691,7 +1711,20 @@ function createGame(idx) {
 
   // The runner is skinned, so each player loads their own copy (not shared).
   // me/ holds Dankwa's character and face images; without it, person.glb.
-  let runnerFace = null, mine = false;
+  let runnerFace = null, mine = false, runnerShirt = null, shirtColour = null;
+  // what you bought in the shop: the shirt's pattern and the paraglider's colours
+  function applyLook() {
+    if (runnerShirt) {
+      const t = outfitTexture();
+      runnerShirt.map = t;
+      runnerShirt.color.copy(t ? new THREE.Color(0xffffff) : shirtColour);
+      runnerShirt.needsUpdate = true;
+    }
+    const wing = glider.children[0].material;
+    if (wing.map) wing.map.dispose();
+    wing.map = wingTexture(wingColours());
+    wing.needsUpdate = true;
+  }
   async function loadRunner() {
     const res = await loadGlb('./me/character.glb', STAND_HEIGHT, 1.0, 1.6, Math.PI);
     if (!res) return loadGlb('./models/person.glb', STAND_HEIGHT, 1.0, 1.6, PERSON_FACING_Y);
@@ -1700,6 +1733,8 @@ function createGame(idx) {
       const { setWear } = await import('./me/wear.js');
       const { setupSmileFace, FACE_LAYERS } = await import('./me/smile_face.js');
       setWear(res.gltf.scene, { shirt: true, pants: true, shoes: true });
+      res.gltf.scene.traverse((o) => { if (o.isMesh && o.material && o.material.name === 'M_shirt') { runnerShirt = o.material; shirtColour = o.material.color.clone(); } });
+      applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
       runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.png', './me/face_2.png', './me/face_3.png'], layers);
     } catch (err) { console.warn('Face setup skipped:', err); }
@@ -3724,6 +3759,7 @@ function createGame(idx) {
     isPlaying: () => playing,
     isOver: () => over,
     getResult: () => result,
+    applyLook,
     debug: () => ({ obstacles, powerUps, hawkers, junction, turn, roadPool, piece, pieceZ: pieceGroup.position.z, zipping, inFlood, pureWater, pureWaters, boss, mmoatia, inForest, throwT, catapult, glider, gliderK: () => gliderK, flyFor: (t) => (flightTimer = t), forestHold, hurt: hurtTimer, trees, setPieceZ: (z) => (pieceGroup.position.z = z), district: () => district, districtK: () => districtK, setDistrictIn: (d, k) => { distToDistrict = d; nextDistrict = k; }, setPieceIn: (d, k) => { distToPiece = d; nextKind = k; }, giveWater: (n) => { pureWater = n; showWater(); }, setJunctionIn: (d, type, special) => { distToJunction = d; nextJType = type || null; if (special !== undefined) nextSpecial = special; }, SP, lane: currentLane, heat: heatTimer, stumble: stumbleTimer, caught, chasers: chasers.map((c) => [+(c.z ?? 0).toFixed(2), c.g.visible, c.cur && c.cur.getClip().name]), clip: activeAction && activeAction.getClip().name, LANES, y: playerRoot.position.y, floor: floorUnder(playerRoot.position.x), score }),
     showBanner(html) {
       hud.bannerEl.innerHTML = html;
@@ -3764,6 +3800,7 @@ const startOverlay = makeOverlay(`
   <div style="${TITLE_STYLE}">ZONGO RUN</div>
   <button id="btn-start" style="${BTN_STYLE}">▶ START</button>
   <button id="btn-2p" style="${BTN_P2_STYLE}">👥 2 PLAYERS</button>
+  <button id="btn-shop" style="${BTN2_STYLE}">🛍 Shop · ₵ <span id="shop-cedis">0</span></button>
   <div style="${HINT_STYLE}">
     <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
     <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
@@ -3834,7 +3871,7 @@ function setRect(g, x, y, w, h, cssTop) {
 function layout() {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
   renderer.setSize(W, H);
 
   if (mode === 2) {
@@ -3928,6 +3965,8 @@ function showOverOverlay() {
 
 function onGameOver(g) {
   const r = g.getResult();
+  addCedis(r.coins);                                   // the cedis you picked up go in your wallet for the shop
+  showCedis();
 
   if (mode === 1) {
     lastRunWasBest = r.score > bestScore;
@@ -3964,6 +4003,12 @@ function onGameOver(g) {
 startOverlay.addEventListener('click', () => {
   if (appState === 'menu') startGame(1);
 });
+const showCedis = () => (document.getElementById('shop-cedis').textContent = getCedis());
+showCedis();
+document.getElementById('btn-shop').addEventListener('click', (e) => {
+  e.stopPropagation();
+  openShop(() => { games.forEach((g) => g.applyLook()); showCedis(); });
+});
 document.getElementById('btn-2p').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(2);
@@ -3984,6 +4029,7 @@ pauseBtn.addEventListener('touchend', (e) => e.stopPropagation());
 /* ---------- Keyboard ---------- */
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (document.getElementById('shop-panel')) return;     // the shop is open: Enter and Space are for its buttons
   if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
