@@ -19,6 +19,7 @@ Then open http://localhost:8000.
 | Slide | ↓ or S | P1: S · P2: ↓ |
 | Throw pure water (catapult in the forest) | E or Enter (tap on a phone) | P1: E · P2: Enter |
 | Pause | P or Esc | |
+| Sound on/off | N or the 🔊 button | |
 | Restart / menu | R or Enter / M | |
 
 On a phone, swipe.
@@ -58,6 +59,10 @@ On a phone, swipe.
   - **Open gutter**: jump just before it to grab the zipline handle and ride across. Miss it and you're in the gutter.
   - **Rooftops**: a ramp takes you up onto a row of flat roofs. Jump every gap.
   - **The dark forest** (after 500 m): the boys stop at the edge and won't follow you in. Inside it's dark, you find a catapult, and mmoatia (forest imps from Akan folklore) run at you: shoot them or jump them. At the end the Sasabonsam hangs from the trees and stamps at your lane (watch for the red ring). Hit it 12 times and it flees. Get hurt twice in a row in the forest and you're done.
+- **Loading.** A thin bar across the top shows the models downloading. After the first visit they're kept on the device by a service worker (`sw.js`), so the game starts much faster next time; updated models show up one visit later. Phones render at a 1.5× pixel ratio instead of 2× for smoother frames.
+- **Shop.** The cedis you pick up are kept between runs (in this browser). Spend them in the Shop on the menu: a kente shirt, a football jersey, a fugu smock, and sunset or ocean colours for the paraglider. What you wear is remembered.
+- **Districts.** Every 700 to 1000 m the street changes for about 230 m: a **market street** (stalls under umbrellas on both kerbs, and more hawkers), the **beach road** (sand, sea and coconut palms on the left), **harmattan** haze, or **evening** (dusk light, the street lamps come on). No junctions or set pieces happen inside one.
+- **Sound.** A talking-drum beat (with a bell and a shaker) that speeds up as you do, sounds for coins, jumps, stumbles, splashes and the catapult, the warden's whistle, the Sasabonsam's growl, wind under the paraglider, and street calls (trotro mates, hawkers) spoken by the browser's voice. All made in code (`sound.js`); nothing to download.
 - **Power-ups.** Magnet, boost and flight: you go up under a kente-striped paraglider, hands on the brakes.
 
 ## The runner
