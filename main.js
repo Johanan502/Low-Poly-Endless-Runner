@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say, soundSettings, setMusic, setSfx } from './sound.js';
+import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { openSettings } from './menu.js';
 import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
 /* =====================================================================
@@ -2317,15 +2318,19 @@ function createGame(idx) {
   function spawnConvoy(lane, zPos) {
     const n = 2 + Math.floor(Math.random() * 3);
     if (vehicles.filter((o) => !o.visible && o.userData.vehicle === 'trotro').length < n) return false;
-    let z = zPos;
+    let z = zPos, gapBefore = 0, bigBefore = false;
     for (let k = 0; k < n; k++) {
       spawnVehicle('trotro', lane, z, 0, k === 0);
+      const bus = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]);
+      if (bus) { bus.userData.gapBefore = gapBefore; bus.userData.bigGap = bigBefore; }
       if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
       if (k === n - 1) break;
       // the faster you run, the more of the gaps are real jumps, and the wider they get
       const fast = THREE.MathUtils.clamp((runSpeed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
-      // a wide gap is about a quarter second of running, so walking off drops you ~0.7 m: below the next roof
-      const wide = Math.random() < 0.35 + 0.45 * fast, gap = wide ? Math.max(WIDE_GAP, runSpeed * 0.24) : SHORT_GAP;
+      // a wide gap is at least a quarter second of running, so walking off drops you ~0.7 m: below the next roof.
+      // half of them are big (40-80% wider): miss a big one and it's a crash, a smaller one a stumble
+      const wide = Math.random() < 0.35 + 0.45 * fast, big = Math.random() < 0.5;
+      const gap = wide ? Math.max(WIDE_GAP, runSpeed * 0.24) * (big ? 1.4 + 0.4 * Math.random() : 1 + 0.15 * Math.random()) : SHORT_GAP;
       if (wide) {                                     // cedis arc over a gap you have to jump
         for (const [f, dy] of [[0.2, 1.3], [0.5, 1.7], [0.8, 1.3]]) {
           const dz = -f * gap;
@@ -2337,6 +2342,7 @@ function createGame(idx) {
         }
       }
       z -= 4.8 + gap;
+      gapBefore = wide ? gap : 0; bigBefore = wide && big;
     }
     return true;
   }
@@ -2347,6 +2353,7 @@ function createGame(idx) {
     v.position.set(LANES[lane], 0, zPos);
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
+    v.userData.gapBefore = 0; v.userData.bigGap = false;
     v.visible = true;
     if (v.userData.ramp) {
       v.userData.ramp.visible = speed === 0 && rampOk && Math.random() < 0.6;
@@ -3889,6 +3896,15 @@ function createGame(idx) {
         const clearedByJump = obs.userData.vehicle === 'trotro'
           ? (playerRoot.position.y > ROOF_Y - 0.25 && (!isJumping || jumpFromY > 1)) || (obs.userData.ramp.visible && playerRoot.position.y > 0.5)
           : obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
+        // missed a smaller gap in a row of trotros: you slam into the next one and scramble up onto its roof (a big gap is a crash)
+        if (!clearedByJump && obs.userData.gapBefore > 0 && !obs.userData.bigGap && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
+          stumbledOn.add(obs);
+          stumble();
+          if (!playing) return;                          // a second stumble: they have you
+          playerRoot.position.y = ROOF_Y; velocityY = 0; isJumping = false;
+          toast('Ouch! Mind the gap');
+          continue;
+        }
         if (!clearedByJump && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
           // right move at the wrong moment (jump or slide pressed, but too early or late): stumble through it.
           // no move at all, or something you can't jump or slide (a car, a truck): that's the run over.
@@ -4035,18 +4051,7 @@ const BTN2_STYLE =
 const TITLE_STYLE = 'font-size:clamp(34px,8vw,64px);font-weight:900;letter-spacing:2px;text-shadow:0 4px 0 rgba(0,0,0,.35);';
 const HINT_STYLE = 'font-size:14px;opacity:.9;line-height:1.7;max-width:460px;';
 
-const startOverlay = makeOverlay(`
-  <div style="${TITLE_STYLE}">ZONGO RUN</div>
-  <button id="btn-start" style="${BTN_STYLE}">▶ START</button>
-  <button id="btn-2p" style="${BTN_P2_STYLE}">👥 2 PLAYERS</button>
-  <button id="btn-shop" style="${BTN2_STYLE}">🛍 Shop · ₵ <span id="shop-cedis">0</span></button>
-  <button id="btn-settings" style="${BTN2_STYLE}">⚙ Settings</button>
-  <div style="${HINT_STYLE}">
-    <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
-    <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
-    P / Esc &nbsp;pause &nbsp;•&nbsp; On phone: swipe
-  </div>
-`);
+const startOverlay = document.getElementById('start-overlay');   // written in index.html, so it shows before this script has loaded
 
 const pauseOverlay = makeOverlay(`
   <div style="${TITLE_STYLE}">PAUSED</div>
@@ -4144,6 +4149,7 @@ function startGame(players = mode) {
   activeGames().forEach((g) => g.start());
 
   appState = 'playing';
+  document.body.classList.remove('menu');   // the score box shows during a run, not behind the start menu
   startOverlay.style.display = 'none';
   pauseOverlay.style.display = 'none';
   overOverlay.style.display = 'none';
@@ -4154,6 +4160,7 @@ function startGame(players = mode) {
 function goToMenu() {
   mode = 1;
   appState = 'menu';
+  document.body.classList.add('menu');
   games[0].keymap = KEYS_BOTH;
   layout();
   games.forEach((g) => g.reset());
@@ -4250,32 +4257,7 @@ document.getElementById('btn-shop').addEventListener('click', (e) => {
   e.stopPropagation();
   openShop(() => { games.forEach((g) => g.applyLook()); showCedis(); });
 });
-// settings: music and sound effects, each on or off, remembered in this browser
-function openSettings() {
-  const st = soundSettings();
-  const panel = document.createElement('div');
-  panel.id = 'settings-panel';
-  panel.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.78);font-family:system-ui,sans-serif;color:#fff;';
-  const row = (id, label, hint, on) => `<label style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.12);cursor:pointer">
-      <span><b>${label}</b><br><span style="font-size:13px;opacity:.7">${hint}</span></span>
-      <input id="${id}" type="checkbox" ${on ? 'checked' : ''} style="width:22px;height:22px;accent-color:#ffd166;cursor:pointer"></label>`;
-  panel.innerHTML = `<div role="dialog" aria-label="Settings" style="background:#1b2430;border-radius:16px;padding:22px 26px;width:min(380px,92vw);box-shadow:0 10px 30px rgba(0,0,0,.5)">
-    <b style="font-size:24px">Settings</b>
-    ${row('set-music', 'Music', 'The drum beat while you run', st.music)}
-    ${row('set-sfx', 'Sound effects', 'Coins, jumps, crashes, and the street voices', st.sfx)}
-    <button id="settings-close" style="margin-top:18px;width:100%;font-size:16px;font-weight:700;padding:10px;border-radius:12px;border:2px solid rgba(255,255,255,.5);background:transparent;color:#fff;cursor:pointer">Done</button></div>`;
-  const close = () => { panel.remove(); window.removeEventListener('keydown', onKey, true); };
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close(); } };
-  window.addEventListener('keydown', onKey, true);
-  panel.addEventListener('click', (e) => { e.stopPropagation(); if (e.target === panel) close(); });
-  panel.addEventListener('touchend', (e) => e.stopPropagation());
-  document.body.appendChild(panel);
-  panel.querySelector('#set-music').onchange = (e) => setMusic(e.target.checked);
-  panel.querySelector('#set-sfx').onchange = (e) => { setSfx(e.target.checked); if (e.target.checked) { unlock(); sfx.coin(); } };   // a blip so you hear it's back
-  panel.querySelector('#settings-close').onclick = close;
-  panel.querySelector('#set-music').focus();
-}
-for (const id of ['btn-settings', 'btn-pause-settings']) document.getElementById(id).addEventListener('click', (e) => { e.stopPropagation(); openSettings(); });
+document.getElementById('btn-pause-settings').addEventListener('click', (e) => { e.stopPropagation(); openSettings(); });
 document.getElementById('btn-2p').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(2);
@@ -4391,6 +4373,8 @@ function animate() {
 }
 
 startOverlay.style.display = 'flex';
+document.getElementById('btn-start').textContent = '▶ START';
+for (const id of ['btn-start', 'btn-2p', 'btn-shop']) document.getElementById(id).disabled = false;   // the game is ready
 layout();
 
 try {

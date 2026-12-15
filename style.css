@@ -6,6 +6,7 @@
 
 body {
   overflow: hidden;
+  background: #1b2430;   /* behind the start menu until the 3D street has loaded */
   font-family: sans-serif;
 }
 
@@ -20,4 +21,12 @@ body {
   font-size: 18px;
   font-weight: bold;
   z-index: 10;
+}
+#start-overlay button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+body.menu #hud {
+  display: none;
 }
