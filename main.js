@@ -77,9 +77,11 @@ const KEYS_BOTH = { ...KEYS_WASD, ...KEYS_ARROWS, ' ': 'jump' };
    ===================================================================== */
 const clock = new THREE.Clock();
 
+// phones have dense screens but weak GPUs: 1.5 looks nearly as sharp as 2 for about half the pixels
+const MAX_DPR = matchMedia('(pointer: coarse)').matches ? 1.5 : 2;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
 renderer.setScissorTest(true);
 renderer.domElement.style.display = 'block';
 document.body.appendChild(renderer.domElement);
@@ -227,6 +229,18 @@ function prepareModel(rawScene, targetHeight, boost = 1.0, maxWidth = Infinity, 
   return wrapper;
 }
 
+// a thin loading bar across the top while models download (counts files, not bytes)
+const loadBar = document.createElement('div');
+loadBar.style.cssText = 'position:fixed;top:0;left:0;height:4px;width:0;z-index:50;background:#ffd166;transition:width .2s;pointer-events:none;';
+document.body.appendChild(loadBar);
+let sceneryStarted = false, loadLeft = 1;
+THREE.DefaultLoadingManager.onProgress = (url, done, total) => {
+  loadBar.style.width = (100 * done / total).toFixed(1) + '%';
+  // the loads come in stages (runner, obstacles, scenery), so only hide once the last stage has finished
+  loadLeft = total - done;
+  if (!loadLeft && sceneryStarted) setTimeout(() => { if (!loadLeft) loadBar.style.display = 'none'; }, 400);
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 const loader = new GLTFLoader();
 // the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
 const draco = new DRACOLoader();
@@ -272,6 +286,7 @@ const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Pro
 // then the obstacles (~1.6 MB), which you collide with, before the ~10 MB of houses and props, which are only looked at
 let obstaclesLoaded;
 const sceneryGate = runnerGate.then(() => Promise.race([new Promise((r) => (obstaclesLoaded = r)), new Promise((r) => setTimeout(r, 6000))]));
+sceneryGate.then(() => (sceneryStarted = true));
 function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}, gate = sceneryGate) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
@@ -3856,7 +3871,7 @@ function setRect(g, x, y, w, h, cssTop) {
 function layout() {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
   renderer.setSize(W, H);
 
   if (mode === 2) {
