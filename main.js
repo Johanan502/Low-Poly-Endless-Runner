@@ -2314,12 +2314,15 @@ function createGame(idx) {
   }
   // a row of 2-4 parked trotros nose to tail, a ramp up the first: short gaps you run across, wide ones you jump
   const SHORT_GAP = 0.8, WIDE_GAP = 3.0;
+  const GAP_STUMBLE = 6;   // miss a gap narrower than this and you scramble up the next bus (a stumble); wider is a crash
   function spawnConvoy(lane, zPos) {
     const n = 2 + Math.floor(Math.random() * 3);
     if (vehicles.filter((o) => !o.visible && o.userData.vehicle === 'trotro').length < n) return false;
-    let z = zPos;
+    let z = zPos, gapBefore = 0;
     for (let k = 0; k < n; k++) {
       spawnVehicle('trotro', lane, z, 0, k === 0);
+      const bus = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]);
+      if (bus) bus.userData.gapBefore = gapBefore;
       if (k === 0) { const first = vehicles.find((o) => o.visible && o.userData.vehicle === 'trotro' && o.position.z === z && o.position.x === LANES[lane]); if (first && Math.random() < 0.85) first.userData.ramp.visible = true; }
       if (k === n - 1) break;
       // the faster you run, the more of the gaps are real jumps, and the wider they get
@@ -2337,6 +2340,7 @@ function createGame(idx) {
         }
       }
       z -= 4.8 + gap;
+      gapBefore = wide ? gap : 0;
     }
     return true;
   }
@@ -2347,6 +2351,7 @@ function createGame(idx) {
     v.position.set(LANES[lane], 0, zPos);
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
+    v.userData.gapBefore = 0;
     v.visible = true;
     if (v.userData.ramp) {
       v.userData.ramp.visible = speed === 0 && rampOk && Math.random() < 0.6;
@@ -3889,6 +3894,16 @@ function createGame(idx) {
         const clearedByJump = obs.userData.vehicle === 'trotro'
           ? (playerRoot.position.y > ROOF_Y - 0.25 && (!isJumping || jumpFromY > 1)) || (obs.userData.ramp.visible && playerRoot.position.y > 0.5)
           : obs.userData.isJumpable && playerRoot.position.y > itemBox.max.y - 0.15;
+        // missed a smaller gap in a row of trotros: you slam into the next one and scramble up onto its roof
+        const g = obs.userData.gapBefore;
+        if (!clearedByJump && g > 0 && g < GAP_STUMBLE && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
+          stumbledOn.add(obs);
+          stumble();
+          if (!playing) return;                          // a second stumble: they have you
+          playerRoot.position.y = ROOF_Y; velocityY = 0; isJumping = false;
+          toast('Ouch! Mind the gap');
+          continue;
+        }
         if (!clearedByJump && !stumbledOn.has(obs) && playerBox.intersectsBox(itemBox)) {
           // right move at the wrong moment (jump or slide pressed, but too early or late): stumble through it.
           // no move at all, or something you can't jump or slide (a car, a truck): that's the run over.
