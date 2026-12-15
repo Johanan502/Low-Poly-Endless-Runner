@@ -1024,7 +1024,8 @@ function createGame(idx) {
       if (!o.visible || o.userData.vehicle !== 'trotro' || Math.abs(o.position.x - x) > 0.95) continue;
       const u = z - o.position.z;                  // where you are along it: the bus spans |u| <= 2.4, its ramp 2.4..2.4+RAMP_LEN
       const reach = y > ROOF_Y - 0.1 ? SHORT_GAP / 2 + 0.05 : 0;   // up top, short gaps carry you across
-      if (Math.abs(u) <= 2.4 + reach) floor = Math.max(floor, ROOF_Y);
+      // a roof only holds you if you're up there: run off one into a gap and you drop past the next one's back
+      if (Math.abs(u) <= 2.4 + reach && y > ROOF_Y - 0.25) floor = Math.max(floor, ROOF_Y);
       else if (o.userData.ramp.visible && u > 2.4 && u <= 2.4 + RAMP_LEN) floor = Math.max(floor, (ROOF_Y * (2.4 + RAMP_LEN - u)) / RAMP_LEN);
     }
     if (piece && piece.kind === 'flood' && Math.abs(x) < 4.4) floor = Math.max(floor, slideY(pieceGroup.position.z - z));
@@ -2323,7 +2324,8 @@ function createGame(idx) {
       if (k === n - 1) break;
       // the faster you run, the more of the gaps are real jumps, and the wider they get
       const fast = THREE.MathUtils.clamp((runSpeed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED), 0, 1);
-      const wide = Math.random() < 0.35 + 0.45 * fast, gap = wide ? WIDE_GAP + 3 * fast : SHORT_GAP;
+      // a wide gap is about a quarter second of running, so walking off drops you ~0.7 m: below the next roof
+      const wide = Math.random() < 0.35 + 0.45 * fast, gap = wide ? Math.max(WIDE_GAP, runSpeed * 0.24) : SHORT_GAP;
       if (wide) {                                     // cedis arc over a gap you have to jump
         for (const [f, dy] of [[0.2, 1.3], [0.5, 1.7], [0.8, 1.3]]) {
           const dz = -f * gap;
