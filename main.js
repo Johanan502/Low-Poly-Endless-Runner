@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
-import { unlock, toggleMute, isMuted, beat, sfx, windLevel, say } from './sound.js';
+import { unlock, toggleMute, isMuted, beat, sfx, windLevel } from './sound.js';
 import { openSettings } from './menu.js';
 import { getCedis, addCedis, openShop, outfitTexture, wingColours } from './shop.js';
 
@@ -1400,7 +1400,6 @@ function createGame(idx) {
         h.g.rotation.y = h.side < 0 ? -Math.PI / 2 : Math.PI / 2;
         h.bubble.visible = true;
         chaserPlay(h, 'walk');
-        if (h.call) say(h.call);
       }
       if (h.state === 'walk') {
         const tx = LANES[h.lane], dx = tx - h.x, stepX = Math.sign(dx) * Math.min(Math.abs(dx), 5.5 * delta);
@@ -2349,7 +2348,6 @@ function createGame(idx) {
   function spawnVehicle(kind, lane, zPos, speed, rampOk = true) {
     const v = vehicles.find((o) => !o.visible && o.userData.vehicle === kind);
     if (!v) return false;
-    if (kind === 'trotro' && speed > 0 && Math.random() < 0.35) say(pickRandom(['Circle! Circle!', 'Kaneshie! Kaneshie!', 'Madina! Madina!', 'Accra! Accra!']));   // the mate hanging out of the door
     v.position.set(LANES[lane], 0, zPos);
     v.rotation.y = speed > 0 ? 0 : Math.PI;         // oncoming face you; parked ones show you their back
     v.userData.speed = speed;
