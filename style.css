@@ -53,11 +53,11 @@ body {
 }
 
 #loading-fill {
-  width: 34%;
+  width: 0;
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #f2a900, #ffe08a, #f2a900);
-  animation: loading-sweep 1.4s ease-in-out infinite;
+  transition: width 0.25s ease;
 }
 
 #loading-fill.is-complete {
@@ -69,7 +69,6 @@ body {
 #loading-fill.is-error {
   width: 100%;
   background: #e76f51;
-  animation: none;
 }
 
 #loading-feature {
@@ -114,15 +113,15 @@ body {
   gap: 14px;
 }
 
+#ready-prompt {
+  color: #ffe3a0;
+  font-size: 15px;
+  font-weight: 800;
+}
+
 #menu-actions[hidden],
 #loading-card[hidden] {
   display: none !important;
-}
-
-@keyframes loading-sweep {
-  0% { transform: translateX(-110%); }
-  50% { transform: translateX(100%); }
-  100% { transform: translateX(310%); }
 }
 
 body.menu #hud {

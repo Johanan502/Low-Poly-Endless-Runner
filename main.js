@@ -249,9 +249,15 @@ const loadBar = document.createElement('div');
 loadBar.style.cssText = 'position:fixed;top:0;left:0;height:4px;width:0;z-index:50;background:#ffd166;transition:width .2s;pointer-events:none;';
 document.body.appendChild(loadBar);
 const loadingStatus = document.getElementById('loading-status');
+const loadingFill = document.getElementById('loading-fill');
+const loadingTrack = document.getElementById('loading-track');
+let loadingPercent = 0;
 THREE.DefaultLoadingManager.onProgress = (url, done, total) => {
   loadBar.style.display = 'block';
   loadBar.style.width = (100 * done / total).toFixed(1) + '%';
+  loadingPercent = Math.max(loadingPercent, Math.min(92, 92 * done / total));
+  loadingFill.style.width = `${loadingPercent}%`;
+  loadingTrack.setAttribute('aria-valuenow', String(Math.round(loadingPercent)));
   if (loadingStatus) loadingStatus.textContent = `Loading street assets · ${done} of ${total} files`;
 };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -4348,6 +4354,10 @@ document.getElementById('btn-start').addEventListener('click', (e) => {
   e.stopPropagation();
   if (appState === 'menu') startGame(1);
 });
+startOverlay.addEventListener('click', (e) => {
+  if (!assetsReady || appState !== 'menu' || e.target.closest('button')) return;
+  startGame(1);
+});
 const showCedis = () => (document.getElementById('shop-cedis').textContent = getCedis());
 showCedis();
 document.getElementById('btn-shop').addEventListener('click', (e) => {
@@ -4491,7 +4501,6 @@ function animate() {
 
 startOverlay.style.display = 'flex';
 const loadingCard = document.getElementById('loading-card');
-const loadingFill = document.getElementById('loading-fill');
 const loadingFeature = document.getElementById('loading-feature');
 const menuActions = document.getElementById('menu-actions');
 const loadingFeatures = [
@@ -4540,7 +4549,10 @@ Promise.all([...new Set([...modelLoadTasks, ...sceneSetupTasks])])
     clearInterval(loadingFeatureTimer);
     clearTimeout(loadingSwapTimeout);
     loadingFeature.style.opacity = '1';
+    loadingPercent = 100;
+    loadingFill.style.width = '100%';
     loadingFill.classList.add('is-complete');
+    loadingTrack.setAttribute('aria-valuenow', '100');
     loadBar.style.display = 'none';
     loadingStatus.textContent = 'Street ready — get set to run!';
     setTimeout(() => {
