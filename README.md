@@ -24,6 +24,8 @@ Then open this link to play (https://johanan502.github.io/Low-Poly-Endless-Runne
 
 On a phone, swipe.
 
+**2 players is a race.** Both of you run the same fixed street (no junctions, set pieces or districts), side by side on a split screen, and each of you sees the other's runner. Step into your rival's lane beside them and you shove them across; if they've nowhere to go, they hit the side and stumble. Run into their back and you're blocked and lose speed. The last one still running wins.
+
 ## How it plays
 
 - **Obstacles.**
