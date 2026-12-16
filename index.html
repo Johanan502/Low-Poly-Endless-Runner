@@ -4,14 +4,16 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zongo Runner 3D</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3E🏃%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="stylesheet" href="style.css" />
   <!-- start the big downloads now, not after main.js has arrived and been read -->
   <link rel="preload" href="me/character.glb" as="fetch" crossorigin="anonymous" />
   <script type="importmap">
     {
       "imports": {
-        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
       }
     }
   </script>
@@ -32,6 +34,6 @@
     </div>
   </div>
   <script type="module" src="menu.js"></script>
-  <script type="module" src="main.js"></script>
+  <script type="module" src="main.js" onerror="var b=document.getElementById('btn-start'); b.disabled=true; b.textContent='Could not load game'; b.style.cursor='not-allowed'; document.getElementById('btn-shop').disabled=true; document.getElementById('btn-2p').disabled=true;"></script>
 </body>
 </html>

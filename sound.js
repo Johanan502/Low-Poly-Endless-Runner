@@ -1,13 +1,19 @@
 // Sound for Zongo Runner, all made in code with Web Audio (nothing to download):
 // a talking-drum beat that speeds up with you, short effects, and spoken street calls.
-let ctx = null, master = null, noise = null, wind = null, lastTick = -1, nextStep = 0, step = 0, bpm = 110;
-let muted = localStorage.getItem('zongo-muted') === '1';
+const storageGet = (key, fallback = null) => {
+  try { return localStorage.getItem(key) ?? fallback; } catch (e) { return fallback; }
+};
+const storageSet = (key, value) => {
+  try { localStorage.setItem(key, value); } catch (e) { /* private mode: keep this visit usable */ }
+};
+let ctx = null, master = null, musicBus = null, effectsBus = null, noise = null, wind = null, lastTick = -1, nextStep = 0, step = 0, bpm = 110;
+let muted = storageGet('zongo-muted') === '1';
 // the player's settings, each on its own: the music (the drum beat) and the sound effects (with the voices)
-let musicOn = localStorage.getItem('zongo-music') !== '0', sfxOn = localStorage.getItem('zongo-sfx') !== '0';
+let musicOn = storageGet('zongo-music', '1') !== '0', sfxOn = storageGet('zongo-sfx', '1') !== '0';
 export const soundSettings = () => ({ music: musicOn, sfx: sfxOn });
-export function setMusic(on) { musicOn = on; localStorage.setItem('zongo-music', on ? '1' : '0'); }
+export function setMusic(on) { musicOn = on; storageSet('zongo-music', on ? '1' : '0'); }
 export function setSfx(on) {
-  sfxOn = on; localStorage.setItem('zongo-sfx', on ? '1' : '0');
+  sfxOn = on; storageSet('zongo-sfx', on ? '1' : '0');
   if (!on) { if (wind && ctx) wind.gain.setTargetAtTime(0, ctx.currentTime, 0.05); if (window.speechSynthesis) speechSynthesis.cancel(); }
 }
 let lastSay = 0;
@@ -19,8 +25,20 @@ export function unlock() {
     if (!AC) return;
     ctx = new AC();
     master = ctx.createGain();
-    master.gain.value = muted ? 0 : 0.55;
-    master.connect(ctx.destination);
+    master.gain.value = muted ? 0 : 0.58;
+    musicBus = ctx.createGain();
+    musicBus.gain.value = 0.58;
+    effectsBus = ctx.createGain();
+    effectsBus.gain.value = 0.50;
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -18;
+    limiter.knee.value = 12;
+    limiter.ratio.value = 6;
+    limiter.attack.value = 0.003;
+    limiter.release.value = 0.25;
+    musicBus.connect(master);
+    effectsBus.connect(master);
+    master.connect(limiter).connect(ctx.destination);
     noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const d = noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -31,8 +49,8 @@ export function unlock() {
 export const isMuted = () => muted;
 export function toggleMute() {
   muted = !muted;
-  localStorage.setItem('zongo-muted', muted ? '1' : '0');
-  if (master) master.gain.setTargetAtTime(muted ? 0 : 0.55, ctx.currentTime, 0.02);
+  storageSet('zongo-muted', muted ? '1' : '0');
+  if (master) master.gain.setTargetAtTime(muted ? 0 : 0.58, ctx.currentTime, 0.02);
   if (muted && window.speechSynthesis) speechSynthesis.cancel();
   return muted;
 }
@@ -54,33 +72,33 @@ function schedule() {
   if (nextStep < ctx.currentTime) nextStep = ctx.currentTime + 0.05;
   while (nextStep < ctx.currentTime + 0.12) {
     const t = nextStep, s = step % 16;
-    if (DRUM[s]) tone(DRUM[s][0], DRUM[s][1], t, 0.16, 0.5, 'sine');
-    if (BELL.includes(s)) { tone(1320, 1320, t, 0.06, 0.06, 'square'); tone(880, 880, t, 0.08, 0.05, 'triangle'); }
-    if (KICK.includes(s)) tone(90, 45, t, 0.2, 0.7, 'sine');
-    hiss(t, s % 2 ? 0.05 : 0.1, 0.04, 7000);              // shaker on every sixteenth, louder on the beat
+    if (DRUM[s]) tone(DRUM[s][0], DRUM[s][1], t, 0.16, 0.28, 'sine', 'music');
+    if (BELL.includes(s)) { tone(1320, 1320, t, 0.06, 0.032, 'square', 'music'); tone(880, 880, t, 0.08, 0.025, 'triangle', 'music'); }
+    if (KICK.includes(s)) tone(90, 45, t, 0.2, 0.38, 'sine', 'music');
+    hiss(t, s % 2 ? 0.018 : 0.032, 0.04, 7000, 'highpass', 'music');              // shaker on every sixteenth, louder on the beat
     nextStep += 60 / bpm / 4;
     step++;
   }
 }
 
-function tone(f0, f1, t, dur, vol, type) {
+function tone(f0, f1, t, dur, vol, type, bus = 'effects') {
   const o = ctx.createOscillator(), g = ctx.createGain();
   o.type = type;
   o.frequency.setValueAtTime(f0, t);
   o.frequency.exponentialRampToValueAtTime(f1, t + dur);
   g.gain.setValueAtTime(vol, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g).connect(master);
+  o.connect(g).connect(bus === 'music' ? musicBus : effectsBus);
   o.start(t);
   o.stop(t + dur + 0.02);
 }
-function hiss(t, vol, dur, freq, type = 'highpass') {
+function hiss(t, vol, dur, freq, type = 'highpass', bus = 'effects') {
   const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
   src.buffer = noise;
   f.type = type; f.frequency.value = freq;
   g.gain.setValueAtTime(vol, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  src.connect(f).connect(g).connect(master);
+  src.connect(f).connect(g).connect(bus === 'music' ? musicBus : effectsBus);
   src.start(t, Math.random() * 0.5);
   src.stop(t + dur + 0.02);
 }
@@ -88,18 +106,18 @@ function hiss(t, vol, dur, freq, type = 'highpass') {
 // effects
 const now = () => ctx.currentTime;
 export const sfx = {
-  coin: () => ctx && (tone(1568, 1568, now(), 0.07, 0.12, 'square'), tone(2093, 2093, now() + 0.06, 0.12, 0.1, 'square')),
-  power: () => ctx && [523, 659, 784, 1047].forEach((f, i) => tone(f, f, now() + i * 0.07, 0.12, 0.12, 'triangle')),
-  jump: () => ctx && tone(260, 620, now(), 0.16, 0.18, 'triangle'),
-  stumble: () => ctx && (tone(140, 60, now(), 0.25, 0.6, 'sine'), hiss(now(), 0.25, 0.15, 900, 'lowpass')),
-  crash: () => ctx && (tone(120, 30, now(), 0.6, 0.9, 'sawtooth'), hiss(now(), 0.5, 0.6, 1500, 'lowpass')),
-  splash: () => ctx && hiss(now(), 0.45, 0.45, 1200, 'bandpass'),
-  creak: () => ctx && (tone(190, 120, now(), 0.35, 0.12, 'sawtooth'), hiss(now(), 0.3, 0.06, 500, 'lowpass')),   // an old plank taking your weight
-  snap: () => ctx && (tone(900, 300, now(), 0.06, 0.25, 'square'), hiss(now(), 0.2, 0.08, 3000)),
-  poof: () => ctx && hiss(now(), 0.3, 0.25, 600, 'lowpass'),
-  whistle: () => { if (!ctx) return; for (let i = 0; i < 2; i++) { tone(2600, 2500, now() + i * 0.28, 0.22, 0.12, 'sine'); tone(2900, 2850, now() + i * 0.28, 0.22, 0.06, 'sine'); } },
-  growl: () => ctx && (tone(70, 45, now(), 1.2, 0.6, 'sawtooth'), hiss(now(), 0.3, 1.2, 400, 'lowpass')),
-  honk: () => ctx && (tone(415, 415, now(), 0.35, 0.18, 'square'), tone(523, 523, now(), 0.35, 0.12, 'square'))
+  coin: () => ctx && (tone(1568, 1568, now(), 0.07, 0.025, 'square'), tone(2093, 2093, now() + 0.06, 0.12, 0.018, 'square')),
+  power: () => ctx && [523, 659, 784, 1047].forEach((f, i) => tone(f, f, now() + i * 0.07, 0.12, 0.045, 'triangle')),
+  jump: () => ctx && tone(260, 620, now(), 0.16, 0.055, 'triangle'),
+  stumble: () => ctx && (tone(140, 60, now(), 0.25, 0.17, 'sine'), hiss(now(), 0.09, 0.15, 900, 'lowpass')),
+  crash: () => ctx && (tone(120, 30, now(), 0.6, 0.30, 'sawtooth'), hiss(now(), 0.20, 0.6, 1500, 'lowpass')),
+  splash: () => ctx && hiss(now(), 0.14, 0.45, 1200, 'bandpass'),
+  creak: () => ctx && (tone(190, 120, now(), 0.35, 0.05, 'sawtooth'), hiss(now(), 0.08, 0.06, 500, 'lowpass')),   // an old plank taking your weight
+  snap: () => ctx && (tone(900, 300, now(), 0.06, 0.08, 'square'), hiss(now(), 0.07, 0.08, 3000)),
+  poof: () => ctx && hiss(now(), 0.09, 0.25, 600, 'lowpass'),
+  whistle: () => { if (!ctx) return; for (let i = 0; i < 2; i++) { tone(2600, 2500, now() + i * 0.28, 0.22, 0.055, 'sine'); tone(2900, 2850, now() + i * 0.28, 0.22, 0.028, 'sine'); } },
+  growl: () => ctx && (tone(70, 45, now(), 1.2, 0.20, 'sawtooth'), hiss(now(), 0.09, 1.2, 400, 'lowpass')),
+  honk: () => ctx && (tone(415, 415, now(), 0.35, 0.08, 'square'), tone(523, 523, now(), 0.35, 0.05, 'square'))
 };
 for (const k of Object.keys(sfx)) { const play = sfx[k]; sfx[k] = () => sfxOn && play(); }   // effects off: every one is silent
 
@@ -112,10 +130,10 @@ export function windLevel(k) {
     src.buffer = noise; src.loop = true;
     f.type = 'bandpass'; f.frequency.value = 500; f.Q.value = 0.6;
     wind.gain.value = 0;
-    src.connect(f).connect(wind).connect(master);
+    src.connect(f).connect(wind).connect(effectsBus);
     src.start();
   }
-  wind.gain.setTargetAtTime(sfxOn ? k * 0.35 : 0, ctx.currentTime, 0.1);
+  wind.gain.setTargetAtTime(sfxOn ? k * 0.075 : 0, ctx.currentTime, 0.18);
 }
 
 // a street call, spoken by the browser's own voice if it has one; at most one every 6 s
@@ -123,6 +141,6 @@ export function say(text) {
   if (muted || !sfxOn || !ctx || !window.speechSynthesis || performance.now() - lastSay < 6000) return;
   lastSay = performance.now();
   const u = new SpeechSynthesisUtterance(text);
-  u.rate = 1.15; u.pitch = 1.1; u.volume = 0.7;
+  u.rate = 1.15; u.pitch = 1.1; u.volume = 0.55;
   speechSynthesis.speak(u);
 }

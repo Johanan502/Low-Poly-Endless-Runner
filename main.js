@@ -80,13 +80,17 @@ const clock = new THREE.Clock();
 
 // phones have dense screens but weak GPUs: 1.5 looks nearly as sharp as 2 for about half the pixels
 const MAX_DPR = matchMedia('(pointer: coarse)').matches ? 1.5 : 2;
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
 renderer.setScissorTest(true);
 renderer.domElement.style.display = 'block';
 document.body.appendChild(renderer.domElement);
 document.body.style.touchAction = 'none';
+let renderScale = 1;
+function setRenderPixelRatio() {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR) * renderScale);
+}
 
 let bestScore = 0;
 try {
@@ -255,7 +259,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').ca
 const loader = new GLTFLoader();
 // the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
 const draco = new DRACOLoader();
-draco.setDecoderPath('https://unpkg.com/three@0.170.0/examples/jsm/libs/draco/gltf/');
+draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
 loader.setDRACOLoader(draco);
 
 function loadGlb(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}) {
@@ -3994,7 +3998,8 @@ function createGame(idx) {
       pickup.rotation.y += 3.2 * delta;
       pickup.position.y = (pickup.userData.pieceOwned ? BAL_H : 0) + 1.25 + Math.sin(clock.elapsedTime * 5 + pickup.position.z) * 0.14;   // the balcony's one floats over the deck
 
-      itemBox.setFromObject(pickup);
+      itemBox.min.set(pickup.position.x - 0.55, pickup.position.y - 0.55, pickup.position.z - 0.55);
+      itemBox.max.set(pickup.position.x + 0.55, pickup.position.y + 0.55, pickup.position.z + 0.55);
       itemBox.expandByScalar(0.25);
 
       if (playerBox.intersectsBox(itemBox)) {
@@ -4026,7 +4031,8 @@ function createGame(idx) {
         coin.position.lerp(playerCenter, Math.min(1, 13 * delta));
       }
 
-      itemBox.setFromObject(coin);
+      itemBox.min.set(coin.position.x - 0.42, coin.position.y - 0.42, coin.position.z - 0.42);
+      itemBox.max.set(coin.position.x + 0.42, coin.position.y + 0.42, coin.position.z + 0.42);
       if (magnetTimer > 0) itemBox.expandByScalar(0.35);
 
       if (playerBox.intersectsBox(itemBox)) {
@@ -4187,7 +4193,7 @@ function setRect(g, x, y, w, h, cssTop) {
 function layout() {
   const W = window.innerWidth;
   const H = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_DPR));
+  setRenderPixelRatio();
   renderer.setSize(W, H);
 
   if (mode === 2) {
@@ -4328,7 +4334,8 @@ function onGameOver(g) {
 }
 
 /* ---------- Buttons ---------- */
-startOverlay.addEventListener('click', () => {
+document.getElementById('btn-start').addEventListener('click', (e) => {
+  e.stopPropagation();
   if (appState === 'menu') startGame(1);
 });
 const showCedis = () => (document.getElementById('shop-cedis').textContent = getCedis());
@@ -4420,16 +4427,34 @@ window.addEventListener('touchend', (e) => {
 window.addEventListener('blur', () => {
   if (appState === 'playing') pauseGame();
 });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && appState === 'playing') pauseGame();
+});
 
 window.addEventListener('resize', layout);
 
 /* =====================================================================
    6. Main loop
    ===================================================================== */
+let frameWindowStart = performance.now();
+let frameCount = 0;
 function animate() {
   requestAnimationFrame(animate);
   const delta = Math.min(clock.getDelta(), 0.05);
   const active = activeGames();
+
+  frameCount++;
+  const frameWindowElapsed = performance.now() - frameWindowStart;
+  if (frameWindowElapsed >= 2000) {
+    const fps = frameCount * 1000 / frameWindowElapsed;
+    const previousScale = renderScale;
+    const scaleCeiling = mode === 2 ? 0.85 : 1;
+    if (fps < 48) renderScale = Math.max(0.65, renderScale - 0.1);
+    else if (fps > 58) renderScale = Math.min(scaleCeiling, renderScale + 0.05);
+    if (renderScale !== previousScale) setRenderPixelRatio();
+    frameWindowStart = performance.now();
+    frameCount = 0;
+  }
 
   if (appState === 'playing') {
     for (const g of active) {

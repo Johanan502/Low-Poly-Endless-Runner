@@ -3,6 +3,7 @@ import { unlock, sfx, soundSettings, setMusic, setSfx } from './sound.js';
 
 // settings: music and sound effects, each on or off, remembered in this browser
 export function openSettings() {
+  if (document.getElementById('settings-panel')) return;
   const st = soundSettings();
   const panel = document.createElement('div');
   panel.id = 'settings-panel';

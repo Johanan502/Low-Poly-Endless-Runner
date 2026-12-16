@@ -6,8 +6,15 @@ const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; 
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode: just don't keep it */ } };
 
 let cedis = load('zongo_cedis', 0);
-const owned = new Set(load('zongo_owned', ['plain', 'kente-wing']));
-const worn = load('zongo_worn', { outfit: 'plain', wing: 'kente-wing' });
+if (!Number.isFinite(cedis) || cedis < 0) cedis = 0;
+cedis = Math.floor(cedis);
+const storedOwned = load('zongo_owned', ['plain', 'kente-wing']);
+const owned = new Set(Array.isArray(storedOwned) ? storedOwned : ['plain', 'kente-wing']);
+const storedWorn = load('zongo_worn', { outfit: 'plain', wing: 'kente-wing' });
+const worn = storedWorn && typeof storedWorn === 'object'
+  ? { outfit: typeof storedWorn.outfit === 'string' ? storedWorn.outfit : 'plain',
+      wing: typeof storedWorn.wing === 'string' ? storedWorn.wing : 'kente-wing' }
+  : { outfit: 'plain', wing: 'kente-wing' };
 
 function pattern(draw, repeat = 2) {
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -49,6 +56,7 @@ export function addCedis(n) { cedis += n; save('zongo_cedis', cedis); }
 
 // the shop panel; onChange runs after anything is bought or put on
 export function openShop(onChange) {
+  if (document.getElementById('shop-panel')) return;
   const panel = document.createElement('div');
   panel.id = 'shop-panel';                         // main.js ignores the game's keys while this is open
   panel.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(8,12,18,.78);font-family:system-ui,sans-serif;color:#fff;';
