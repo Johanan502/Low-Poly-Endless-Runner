@@ -24,8 +24,14 @@ export function setupSmileFace(root, faceUrls, layerUrls = {}) {
   const mat = head.material;
   const base = mat.map;
   const loader = new THREE.TextureLoader();
+  const textureLoads = [];
   const tex = (url) => {
-    const t = loader.load(url);
+    let resolveLoad, rejectLoad;
+    textureLoads.push(new Promise((resolve, reject) => {
+      resolveLoad = resolve;
+      rejectLoad = reject;
+    }));
+    const t = loader.load(url, resolveLoad, undefined, rejectLoad);
     t.flipY = false;                       // glTF UV convention, same as the embedded face
     t.colorSpace = THREE.SRGBColorSpace;
     t.channel = base.channel;              // same UV set as the neutral face
@@ -70,6 +76,9 @@ export function setupSmileFace(root, faceUrls, layerUrls = {}) {
   return {
     head,
     layers: names,
+    ready: Promise.allSettled(textureLoads).then((results) => {
+      if (results.some((result) => result.status === 'rejected')) throw new Error('One or more face textures could not be loaded');
+    }),
     update() {
       if (dict.Smile !== undefined) uniforms.uSmile.value = head.morphTargetInfluences[dict.Smile];
       const t = (performance.now() - blinkAt) / BLINK_MS;       // 0..1 through a blink: shut fast, open slower

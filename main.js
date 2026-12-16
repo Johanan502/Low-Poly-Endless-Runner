@@ -248,15 +248,16 @@ function prepareModel(rawScene, targetHeight, boost = 1.0, maxWidth = Infinity, 
 const loadBar = document.createElement('div');
 loadBar.style.cssText = 'position:fixed;top:0;left:0;height:4px;width:0;z-index:50;background:#ffd166;transition:width .2s;pointer-events:none;';
 document.body.appendChild(loadBar);
-let sceneryStarted = false, loadLeft = 1;
+const loadingStatus = document.getElementById('loading-status');
 THREE.DefaultLoadingManager.onProgress = (url, done, total) => {
+  loadBar.style.display = 'block';
   loadBar.style.width = (100 * done / total).toFixed(1) + '%';
-  // the loads come in stages (runner, obstacles, scenery), so only hide once the last stage has finished
-  loadLeft = total - done;
-  if (!loadLeft && sceneryStarted) setTimeout(() => { if (!loadLeft) loadBar.style.display = 'none'; }, 400);
+  if (loadingStatus) loadingStatus.textContent = `Loading street assets · ${done} of ${total} files`;
 };
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 const loader = new GLTFLoader();
+const modelLoadTasks = [];
+const sceneSetupTasks = [];
 // the models in models/ are Draco-compressed (geometry) with WebP textures, to keep the download small
 const draco = new DRACOLoader();
 draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
@@ -301,11 +302,12 @@ const runnerGate = Promise.race([new Promise((r) => (runnerLoaded = r)), new Pro
 // then the obstacles (~1.6 MB), which you collide with, before the ~10 MB of houses and props, which are only looked at
 let obstaclesLoaded;
 const sceneryGate = runnerGate.then(() => Promise.race([new Promise((r) => (obstaclesLoaded = r)), new Promise((r) => setTimeout(r, 6000))]));
-sceneryGate.then(() => (sceneryStarted = true));
 function loadGlbCached(path, height, boost, maxWidth = Infinity, rotY = 0, extraUserData = {}, gate = sceneryGate) {
   const key = [path, height, boost, maxWidth, rotY, JSON.stringify(extraUserData)].join('|');
   if (!modelCache.has(key)) {
-    modelCache.set(key, gate.then(() => loadGlb(path, height, boost, maxWidth, rotY, extraUserData)));
+    const task = gate.then(() => loadGlb(path, height, boost, maxWidth, rotY, extraUserData));
+    modelCache.set(key, task);
+    modelLoadTasks.push(task);
   }
   return modelCache.get(key);
 }
@@ -1834,10 +1836,11 @@ function createGame(idx) {
       applyLook();
       const layers = Object.fromEntries(Object.entries(FACE_LAYERS).map(([k, f]) => [k, './me/' + f]));
       runnerFace = setupSmileFace(res.gltf.scene, ['./me/face_1.webp', './me/face_2.webp', './me/face_3.webp'], layers);
+      await runnerFace.ready;
     } catch (err) { console.warn('Face setup skipped:', err); }
     return res;
   }
-  loadRunner()
+  const runnerSetupTask = loadRunner()
     .finally(() => runnerLoaded())
     .then((res) => {
       if (!res) return;
@@ -1917,6 +1920,7 @@ function createGame(idx) {
       if (!clipDriven) buildRig(res.model);
     })
     .catch((err) => console.warn('Person load caught:', err));
+  sceneSetupTasks.push(runnerSetupTask);
 
   /* ---------- Speed lines ---------- */
   const speedLines = [];
@@ -2184,7 +2188,7 @@ function createGame(idx) {
   }
 
   // Houses: stretched along the road to fill each slot, never the same house twice in a row
-  Promise.all(houseConfigs.map((cfg) => loadGlbCached(cfg.path, cfg.height, cfg.boost, cfg.maxWidth)))
+  const housesSetupTask = Promise.all(houseConfigs.map((cfg) => loadGlbCached(cfg.path, cfg.height, cfg.boost, cfg.maxWidth)))
     .then((loaded) => {
       const templates = loaded
         .filter(Boolean)
@@ -2217,9 +2221,10 @@ function createGame(idx) {
       });
     })
     .catch((err) => console.warn('House load caught:', err));
+  sceneSetupTasks.push(housesSetupTask);
 
   // Poles: alternate electric / street light
-  Promise.all([
+  const polesSetupTask = Promise.all([
     loadGlbCached('./models/electric_pole.glb', 6.4, 1.0, 2.4),
     loadGlbCached('./models/light_pole.glb', 5.6, 1.0, 2.2)
   ])
@@ -2235,9 +2240,10 @@ function createGame(idx) {
       });
     })
     .catch((err) => console.warn('Pole load caught:', err));
+  sceneSetupTasks.push(polesSetupTask);
 
   // Side props
-  Promise.all(sidePropConfigs.map((cfg) => loadGlbCached(cfg.path, cfg.height, cfg.boost, cfg.maxWidth)))
+  const sidePropsSetupTask = Promise.all(sidePropConfigs.map((cfg) => loadGlbCached(cfg.path, cfg.height, cfg.boost, cfg.maxWidth)))
     .then((loaded) => {
       const templates = [];
       loaded.forEach((r, i) => {
@@ -2259,6 +2265,7 @@ function createGame(idx) {
       });
     })
     .catch((err) => console.warn('Side prop load caught:', err));
+  sceneSetupTasks.push(sidePropsSetupTask);
 
   /* ---------- Obstacles, coins, power-ups ---------- */
   const obstacles = [];
@@ -2274,7 +2281,7 @@ function createGame(idx) {
     obstacles.push(obs);
   }
 
-  Promise.all(
+  const obstaclesSetupTask = Promise.all(
     trapConfigs.map((cfg) =>
       loadGlbCached(cfg.path, cfg.height, cfg.boost, cfg.maxWidth, cfg.rotY, {
         isJumpable: cfg.jumpable,
@@ -2317,6 +2324,7 @@ function createGame(idx) {
       }
     })
     .catch((err) => console.warn('Trap load caught:', err));
+  sceneSetupTasks.push(obstaclesSetupTask);
 
   // traffic lives in the same list, so collisions, stumbles and swipe checks all treat it alike
   const vehicles = [];
@@ -4171,6 +4179,7 @@ document.body.appendChild(divider);
    ===================================================================== */
 let appState = 'menu'; // 'menu' | 'playing' | 'paused' | 'over'
 let mode = 1; // 1 or 2 players
+let assetsReady = false;
 let canRestartAt = 0;
 let lastRunWasBest = false;
 
@@ -4212,6 +4221,7 @@ function layout() {
 }
 
 function startGame(players = mode) {
+  if (!assetsReady) return;
   unlock();
   mode = players;
   if (mode === 2 && !games[1]) {
@@ -4369,6 +4379,7 @@ window.addEventListener('keydown', (e) => {
   if (k === 'n' || k === 'N') { toggleMute(); showMute(); return; }
 
   if (appState === 'menu') {
+    if (!assetsReady) return;
     if (k === ' ' || k === 'Enter' || k === '1') startGame(1);
     else if (k === '2') startGame(2);
     return;
@@ -4479,8 +4490,38 @@ function animate() {
 }
 
 startOverlay.style.display = 'flex';
-document.getElementById('btn-start').textContent = '▶ START';
-for (const id of ['btn-start', 'btn-2p', 'btn-shop']) document.getElementById(id).disabled = false;   // the game is ready
+const loadingCard = document.getElementById('loading-card');
+const loadingFill = document.getElementById('loading-fill');
+const loadingFeature = document.getElementById('loading-feature');
+const menuActions = document.getElementById('menu-actions');
+const loadingFeatures = [
+  { title: 'Market Street', description: 'Pick your way between busy stalls and roadside hawkers.', tip: 'TIP · Trotros are too tall to jump. Change lanes to dodge them.' },
+  { title: 'Beach Road', description: 'Run past the sand, sea and coconut palms.', tip: 'TIP · Swipe early at a junction to choose an open road.' },
+  { title: 'Harmattan', description: 'Dusty air rolls in and makes the street hazy.', tip: 'TIP · A jump clears barriers, bins and tyres—not vehicles.' },
+  { title: 'Evening Streets', description: 'The light fades and the street lamps come on.', tip: 'TIP · Slide under overhead obstacles; jump over low ones.' },
+  { title: 'The Dark Forest', description: 'Leave the chasers behind and watch for mmoatia.', tip: 'TIP · Save pure water for when the boys get close.' },
+  { title: 'Waterslide', description: 'Ride the storm drain and follow the coins through the bends.', tip: 'TIP · Keep your eyes on the free lane ahead.' },
+  { title: 'Rooftop Shortcut', description: 'Take the ramp for a risky route above the street.', tip: 'TIP · Jump the gaps between rooftops.' },
+  { title: 'The Balcony', description: 'Balance along the house fronts and watch for loose planks.', tip: 'TIP · Swipe inward to drop safely back to the street.' }
+];
+let loadingFeatureIndex = 0;
+let loadingSwapTimeout = 0;
+const renderLoadingFeature = () => {
+  const feature = loadingFeatures[loadingFeatureIndex];
+  loadingFeature.style.opacity = '0';
+  clearTimeout(loadingSwapTimeout);
+  loadingSwapTimeout = setTimeout(() => {
+    document.getElementById('loading-title').textContent = feature.title;
+    document.getElementById('loading-description').textContent = feature.description;
+    document.getElementById('loading-tip').textContent = feature.tip;
+    loadingFeature.style.opacity = '1';
+  }, 180);
+};
+renderLoadingFeature();
+const loadingFeatureTimer = setInterval(() => {
+  loadingFeatureIndex = (loadingFeatureIndex + 1) % loadingFeatures.length;
+  renderLoadingFeature();
+}, 5000);
 layout();
 
 try {
@@ -4489,3 +4530,26 @@ try {
   console.error('Fatal game loop error:', err);
   games[0].hud.scoreEl.textContent = `Error: ${err.message}`;
 }
+
+const nextPaint = () => new Promise((resolve) => requestAnimationFrame(resolve));
+Promise.all([...new Set([...modelLoadTasks, ...sceneSetupTasks])])
+  .then(async () => {
+    await nextPaint();
+    await nextPaint();
+    assetsReady = true;
+    clearInterval(loadingFeatureTimer);
+    clearTimeout(loadingSwapTimeout);
+    loadingFeature.style.opacity = '1';
+    loadingFill.classList.add('is-complete');
+    loadBar.style.display = 'none';
+    loadingStatus.textContent = 'Street ready — get set to run!';
+    setTimeout(() => {
+      loadingCard.hidden = true;
+      menuActions.hidden = false;
+      for (const id of ['btn-start', 'btn-2p', 'btn-shop']) document.getElementById(id).disabled = false;
+    }, 350);
+  })
+  .catch((err) => {
+    console.error('Could not finish loading game assets:', err);
+    loadingStatus.textContent = 'Could not finish loading. Check your connection and reload.';
+  });

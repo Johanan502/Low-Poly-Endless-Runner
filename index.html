@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Zongo Runner 3D</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3E🏃%3C/text%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <meta name="theme-color" content="#102b43" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="stylesheet" href="style.css" />
   <!-- start the big downloads now, not after main.js has arrived and been read -->
@@ -20,20 +21,34 @@
 </head>
 <body class="menu">
   <div id="hud">Score: <span id="score">0</span></div>
-  <!-- the start menu is plain HTML so it shows at once; main.js enables Start, 2 Players and Shop when the game has loaded -->
+  <!-- The startup card stays visible until the initial runner, obstacles, and street assets are ready. -->
   <div id="start-overlay" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(10,16,24,.58);color:#fff;font-family:system-ui,sans-serif;text-align:center;z-index:50;user-select:none;padding:20px;">
     <div style="font-size:clamp(34px,8vw,64px);font-weight:900;letter-spacing:2px;text-shadow:0 4px 0 rgba(0,0,0,.35);">ZONGO RUN</div>
-    <button id="btn-start" disabled style="font-size:22px;font-weight:800;letter-spacing:1px;color:#1b1b1b;background:#ffd166;border:none;border-radius:14px;padding:14px 38px;cursor:pointer;box-shadow:0 6px 0 #c9971f,0 10px 18px rgba(0,0,0,.35);">Loading…</button>
-    <button id="btn-2p" disabled style="font-size:20px;font-weight:800;letter-spacing:1px;color:#fff;background:#3a86ff;border:none;border-radius:14px;padding:12px 32px;cursor:pointer;box-shadow:0 6px 0 #1f56b8,0 10px 18px rgba(0,0,0,.35);">👥 2 PLAYERS</button>
-    <button id="btn-shop" disabled style="font-size:16px;font-weight:700;color:#fff;background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.5);border-radius:12px;padding:10px 26px;cursor:pointer;">🛍 Shop · ₵ <span id="shop-cedis"></span></button>
-    <button id="btn-settings" style="font-size:16px;font-weight:700;color:#fff;background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.5);border-radius:12px;padding:10px 26px;cursor:pointer;">⚙ Settings</button>
-    <div style="font-size:14px;opacity:.9;line-height:1.7;max-width:460px;">
-      <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
-      <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
-      P / Esc &nbsp;pause &nbsp;•&nbsp; On phone: swipe
+    <section id="loading-card">
+      <div id="loading-status" role="status" aria-live="polite">Preparing your street…</div>
+      <div id="loading-track" role="progressbar" aria-label="Loading game assets" aria-valuemin="0" aria-valuemax="100">
+        <div id="loading-fill"></div>
+      </div>
+      <div id="loading-feature">
+        <div id="loading-kicker">COMING UP ON THE STREET</div>
+        <div id="loading-title">Market Street</div>
+        <p id="loading-description">Pick your way between busy stalls and roadside hawkers.</p>
+        <div id="loading-tip">TIP · Trotros are too tall to jump. Change lanes to dodge them.</div>
+      </div>
+    </section>
+    <div id="menu-actions" hidden>
+      <button id="btn-start" disabled style="font-size:22px;font-weight:800;letter-spacing:1px;color:#1b1b1b;background:#ffd166;border:none;border-radius:14px;padding:14px 38px;cursor:pointer;box-shadow:0 6px 0 #c9971f,0 10px 18px rgba(0,0,0,.35);">▶ START</button>
+      <button id="btn-2p" disabled style="font-size:20px;font-weight:800;letter-spacing:1px;color:#fff;background:#3a86ff;border:none;border-radius:14px;padding:12px 32px;cursor:pointer;box-shadow:0 6px 0 #1f56b8,0 10px 18px rgba(0,0,0,.35);">👥 2 PLAYERS</button>
+      <button id="btn-shop" disabled style="font-size:16px;font-weight:700;color:#fff;background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.5);border-radius:12px;padding:10px 26px;cursor:pointer;">🛍 Shop · ₵ <span id="shop-cedis"></span></button>
+      <button id="btn-settings" style="font-size:16px;font-weight:700;color:#fff;background:rgba(255,255,255,.16);border:2px solid rgba(255,255,255,.5);border-radius:12px;padding:10px 26px;cursor:pointer;">⚙ Settings</button>
+      <div style="font-size:14px;opacity:.9;line-height:1.7;max-width:460px;">
+        <b>1 player:</b> ← → / A D &nbsp;move &nbsp;•&nbsp; ↑ / W / Space &nbsp;jump &nbsp;•&nbsp; ↓ / S &nbsp;slide<br>
+        <b>2 players (split screen):</b> P1 (top) = W A S D &nbsp;•&nbsp; P2 (bottom) = arrow keys<br>
+        P / Esc &nbsp;pause &nbsp;•&nbsp; On phone: swipe
+      </div>
     </div>
   </div>
   <script type="module" src="menu.js"></script>
-  <script type="module" src="main.js" onerror="var b=document.getElementById('btn-start'); b.disabled=true; b.textContent='Could not load game'; b.style.cursor='not-allowed'; document.getElementById('btn-shop').disabled=true; document.getElementById('btn-2p').disabled=true;"></script>
+  <script type="module" src="main.js" onerror="document.getElementById('loading-status').textContent='Could not load the game. Check your connection and reload.'; document.getElementById('loading-fill').classList.add('is-error');"></script>
 </body>
 </html>
