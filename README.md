@@ -77,3 +77,6 @@ On a phone, swipe.
 ## The runner
 
 The runner is Dankwa's character: `me/character.glb`, with the face images in `me/` and the face and clothing helpers `me/smile_face.js` and `me/wear.js`. If `me/character.glb` is missing, the game falls back to `models/person.glb`. Clips used: `Sprint`, `RunJump`, `Slide`, `Stumble`, `Crash`, `Fly` (the zipline), `Glide` (the paraglider), `Throw`, `Shoot` and `MenuIdle`. The chasers and the hawkers are copies of the same rig with plain faces.
+
+![Scan to Play](qr_code.png)
+
