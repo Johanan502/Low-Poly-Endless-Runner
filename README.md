@@ -8,7 +8,7 @@ The models load over HTTP, so serve the folder rather than opening the file:
 python3 -m http.server 8000
 ```
 
-Then open http://localhost:8000.
+Then open this link to play (https://johanan502.github.io/Low-Poly-Endless-Runner/)
 
 ## Controls
 
